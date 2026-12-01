@@ -351,6 +351,76 @@ public sealed class ScannerPipelineTests
         Assert.Throws<InvalidOperationException>(options.Validate);
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(3601)]
+    public void Rejects_out_of_range_live_market_situation_refresh_interval(int seconds)
+    {
+        var options = new LivePipelineOptions { MarketSituationRefreshIntervalSeconds = seconds };
+
+        Assert.Throws<InvalidOperationException>(options.Validate);
+    }
+
+    [Fact]
+    public void Live_market_situation_refresh_is_due_at_first_evaluation_and_interval_boundary()
+    {
+        var options = new LivePipelineOptions
+        {
+            MarketSituationRefreshIntervalSeconds = 300
+        };
+        var now = new DateTimeOffset(2026, 12, 1, 15, 0, 0, TimeSpan.Zero);
+
+        Assert.True(options.ShouldRefreshMarketSituation(null, now));
+        Assert.False(options.ShouldRefreshMarketSituation(now, now.AddMinutes(4)));
+        Assert.True(options.ShouldRefreshMarketSituation(now, now.AddMinutes(5)));
+        Assert.True(options.ShouldRefreshMarketSituation(now, now.AddMinutes(-1)));
+    }
+
+    [Fact]
+    public async Task Live_analysis_does_not_rewrite_market_situation_before_refresh_interval()
+    {
+        var marketSituationStore = new RecordingMarketSituationStore();
+        var source = new SecondBatchLiveSource(marketSituationStore.FirstPersisted.Task);
+        var store = new RecordingStore();
+        var clock = new MutableTimeProvider(
+            new DateTimeOffset(2026, 12, 1, 15, 0, 0, TimeSpan.Zero));
+        using var cancellation = new CancellationTokenSource();
+        var pipeline = new ScannerPipeline(
+            source,
+            store,
+            new ScannerState(),
+            new ScannerConfiguration(),
+            new FeatureCalculator(),
+            new MomentumContinuationDetector(),
+            clock,
+            livePipelineOptions: new LivePipelineOptions
+            {
+                MarketSituationRefreshIntervalSeconds = 900
+            },
+            marketSituationStore: marketSituationStore);
+
+        var run = pipeline.RunAsync(cancellation.Token);
+        try
+        {
+            await marketSituationStore.FirstPersisted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await Task.Delay(20);
+            clock.Advance(TimeSpan.FromSeconds(6));
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            while (store.Runs.Count < 2)
+            {
+                await Task.Delay(20, timeout.Token);
+            }
+
+            Assert.Equal(2, store.Runs.Count);
+            Assert.Single(marketSituationStore.Evaluations);
+        }
+        finally
+        {
+            await cancellation.CancelAsync();
+            await run.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+    }
+
     [Fact]
     public async Task Live_analysis_waits_for_its_symbol_session_warmup_before_first_persist()
     {
@@ -667,6 +737,55 @@ public sealed class ScannerPipelineTests
         }
     }
 
+    private sealed class SecondBatchLiveSource(Task firstMarketSituationPersisted)
+        : ILiveMarketDataSource
+    {
+        private static readonly DateTimeOffset Start =
+            new(2026, 12, 1, 15, 0, 0, TimeSpan.Zero);
+
+        public async IAsyncEnumerable<MarketEvent> ReadEventsAsync(
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            foreach (var marketEvent in CreateSession("MOE", "cadence-session", Start, 100m))
+            {
+                yield return marketEvent;
+            }
+
+            await firstMarketSituationPersisted.WaitAsync(cancellationToken);
+            yield return new TradeEvent(
+                "MOE",
+                "cadence-session",
+                Start.AddMinutes(1),
+                Start.AddMinutes(1),
+                "Fixture",
+                "cadence-session-MOE-5",
+                103m,
+                10);
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+        }
+    }
+
+    private sealed class RecordingMarketSituationStore : IMarketSituationStore
+    {
+        public List<MarketSituationEvaluation> Evaluations { get; } = [];
+        public TaskCompletionSource FirstPersisted { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task PersistAsync(
+            MarketSituationAssessment assessment,
+            CancellationToken cancellationToken) =>
+            throw new NotSupportedException("The live pipeline uses the evidence-aware contract.");
+
+        public Task PersistAsync(
+            MarketSituationEvaluation evaluation,
+            CancellationToken cancellationToken)
+        {
+            Evaluations.Add(evaluation);
+            FirstPersisted.TrySetResult();
+            return Task.CompletedTask;
+        }
+    }
+
     private sealed class CompletingLiveSource(IReadOnlyCollection<MarketEvent> events) : ILiveMarketDataSource
     {
         public MarketDataCapabilities Capabilities { get; } = new(
@@ -743,6 +862,14 @@ public sealed class ScannerPipelineTests
     private sealed class FixedTimeProvider(DateTimeOffset nowUtc) : TimeProvider
     {
         public override DateTimeOffset GetUtcNow() => nowUtc;
+    }
+
+    private sealed class MutableTimeProvider(DateTimeOffset nowUtc) : TimeProvider
+    {
+        private DateTimeOffset _nowUtc = nowUtc;
+
+        public override DateTimeOffset GetUtcNow() => _nowUtc;
+        public void Advance(TimeSpan duration) => _nowUtc += duration;
     }
 
     private static async Task WaitForStatusAsync(ScannerState state, MarketDataHealthStatus expectedStatus)

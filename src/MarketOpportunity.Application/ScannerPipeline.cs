@@ -615,6 +615,10 @@ public sealed class ScannerPipeline(
         var states = new Dictionary<(string Symbol, string SessionId), SymbolEventState>();
         var pendingEvents = new Dictionary<(string Symbol, string SessionId), List<MarketEvent>>();
         var lastAnalysisAt = new Dictionary<(string Symbol, string SessionId), DateTimeOffset>();
+        var lastMarketSituationAt =
+            new Dictionary<(string Symbol, string SessionId), DateTimeOffset>();
+        var latestMarketSituationEvaluations =
+            new Dictionary<(string Symbol, string SessionId), MarketSituationEvaluation>();
         var results = new Dictionary<(string Symbol, string SessionId), ScannerAnalysisResult>();
         var warmups = new Dictionary<(string Symbol, string SessionId), Task<PriorSessionWarmupResult>>();
         var warmupCancellations =
@@ -975,6 +979,13 @@ public sealed class ScannerPipeline(
                 PreTradeReadinessEvaluation? readinessEvaluation;
                 MarketSituationEvaluation marketSituationEvaluation;
                 MarketSituationReadModel marketSituation;
+                var previousMarketSituationAt =
+                    lastMarketSituationAt.TryGetValue(key, out var refreshedAt)
+                        ? refreshedAt
+                        : (DateTimeOffset?)null;
+                var refreshMarketSituation = _livePipelineOptions.ShouldRefreshMarketSituation(
+                    previousMarketSituationAt,
+                    now);
                 try
                 {
                     snapshot = featureCalculator.Calculate(
@@ -990,12 +1001,21 @@ public sealed class ScannerPipeline(
                             priorContext.Context,
                             snapshot.ReferencePrice);
                     }
-                    marketSituationEvaluation = _marketSituationEvaluator.EvaluateWithEvidence(
-                        snapshot,
-                        symbolState.GetEventsAsOf(snapshot.AsOfUtc),
-                        priorContext,
-                        configuration,
-                        now);
+                    latestMarketSituationEvaluations.TryGetValue(key, out var previousMarketSituation);
+                    if (refreshMarketSituation || previousMarketSituation is null)
+                    {
+                        marketSituationEvaluation = _marketSituationEvaluator.EvaluateWithEvidence(
+                            snapshot,
+                            symbolState.GetEventsAsOf(snapshot.AsOfUtc),
+                            priorContext,
+                            configuration,
+                            now);
+                    }
+                    else
+                    {
+                        marketSituationEvaluation = previousMarketSituation;
+                    }
+
                     marketSituation = MarketSituationReadModelFactory.From(
                         marketSituationEvaluation.Assessment);
                     var currentStatus = CreateLiveStatus(null, now, latestReceivedTime, null);
@@ -1038,7 +1058,7 @@ public sealed class ScannerPipeline(
                             readinessEvaluation.PersistAssessment,
                             persistenceCancellation.Token);
                     }
-                    if (marketSituationStore is not null)
+                    if (marketSituationStore is not null && refreshMarketSituation)
                     {
                         var marketSituationPersistenceStart = timeProvider.GetTimestamp();
                         try
@@ -1111,6 +1131,11 @@ public sealed class ScannerPipeline(
                 diagnostics?.PersistenceCompleted(analysisStart, persistenceStart, batch.Length);
                 pending.Clear();
                 lastAnalysisAt[key] = now;
+                if (refreshMarketSituation)
+                {
+                    latestMarketSituationEvaluations[key] = marketSituationEvaluation;
+                    lastMarketSituationAt[key] = now;
+                }
                 results[key] = new ScannerAnalysisResult(
                     snapshot,
                     opportunity,

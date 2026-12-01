@@ -88,6 +88,8 @@ Keep the shared [`appsettings.json`](./src/MarketOpportunity.Web/appsettings.jso
 
 Readiness thresholds live under the versioned scanner configuration: `Scanner:PreTrade:ApproachDistanceRiskMultiple` (must be positive) sets how close price must be to the pinned entry area, in multiples of the plan's risk per share, before Setup Forming applies. The shipped default 1.0 is a provisional development value; changing it requires a new `Scanner:Version`, which participates in readiness assessment identity. MarketSituation thresholds and their provisional defaults are described in [A.2.4a market situation](#a24a-market-situation).
 
+Live ingestion and ordinary feature/opportunity persistence continue on the existing five-second analysis cadence. `Operations:MarketSituationRefreshIntervalSeconds` controls the separate, expensive MarketSituation candidate-set evaluation and persistence cadence; it defaults to 900 seconds (15 minutes) and accepts 1-3,600 seconds. Between refreshes, ScannerState keeps the latest completed MarketSituation assessment while MarketReaction continues processing new event batches against that pinned assessment. The first eligible analysis for each symbol/session still creates a MarketSituation assessment immediately, and every accepted market event retains the existing bounded persistence/backpressure behavior.
+
 Select an optional provider locally through Development User Secrets. For example:
 
 ```powershell

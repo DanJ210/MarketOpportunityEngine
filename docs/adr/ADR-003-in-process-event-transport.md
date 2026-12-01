@@ -19,3 +19,4 @@ On normal live-scanner shutdown, stop accepting new input, complete and drain th
 - The live path makes pressure, shutdown, failed work, and remaining work observable.
 - Successful shutdown means accepted work has reconciled; channel depth zero alone is insufficient. Work that exceeds the drain budget is reported as incomplete, not silently treated as success.
 - The canonical event contract remains the transport boundary.
+- Live event ingestion and ordinary analytical batches remain five-second cadence work. Expensive MarketSituation evidence refresh has a separate operational interval, defaulting to 15 minutes; skipped refreshes retain the latest completed assessment and continue processing new event batches without accumulating them for that interval.
