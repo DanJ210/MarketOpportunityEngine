@@ -398,6 +398,61 @@ public sealed class StructureWebApplicationTests
     }
 
     [Fact]
+    public async Task Hosted_dashboard_overview_shows_configured_symbols_waiting_for_data()
+    {
+        await using var factory = new StructureApplicationFactory(
+            useMultipleSymbols: true,
+            liveUniverse: "AAPL,MSFT,NVDA,QQQ,TSLA");
+        using var client = factory.CreateClient();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        JsonDocument? opportunitiesJson = null;
+        while (!timeout.IsCancellationRequested)
+        {
+            opportunitiesJson?.Dispose();
+            using var response = await client.GetAsync("/api/v1/opportunities", timeout.Token);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            opportunitiesJson = JsonDocument.Parse(await response.Content.ReadAsStringAsync(timeout.Token));
+            if (opportunitiesJson.RootElement.GetArrayLength() >= 3)
+            {
+                break;
+            }
+
+            await Task.Delay(TimeSpan.FromMilliseconds(50), timeout.Token);
+        }
+
+        var scanner = factory.Services.GetRequiredService<ScannerState>();
+        var readModel = scanner.Read();
+        var results = readModel.Results
+            .Select(item => item with
+            {
+                Readiness = WithReadinessState(item, PreTradeReadinessState.EntryReady)
+            })
+            .ToArray();
+        scanner.SetResults(
+            readModel.Status,
+            results,
+            results.Max(item => item.Opportunity.AsOfUtc));
+
+        var html = await client.GetStringAsync("/", timeout.Token);
+        var overview = ExtractSymbolOverview(html);
+        Assert.Equal(5, overview.Split("symbol-overview-card", StringSplitOptions.None).Length - 1);
+        Assert.Equal(
+            3,
+            overview.Split(
+                "<span class=\"symbol-overview-status\">ENTRY READY</span>",
+                StringSplitOptions.None).Length - 1);
+        Assert.Equal(
+            2,
+            overview.Split(
+                "<span class=\"symbol-overview-status\">WAITING FOR DATA</span>",
+                StringSplitOptions.None).Length - 1);
+        Assert.DoesNotContain("NO TRACKED CANDIDATE", overview);
+        Assert.Contains(">QQQ<", overview);
+        Assert.Contains(">TSLA<", overview);
+        opportunitiesJson?.Dispose();
+    }
+
+    [Fact]
     public async Task Hosted_live_restart_marks_restored_episode_continuity_unknown_before_new_observations()
     {
         var reactionStore = new InMemoryReactionStore();
@@ -1148,6 +1203,7 @@ public sealed class StructureWebApplicationTests
         private readonly bool _simultaneousSituationSource;
         private readonly bool _useRestartSource;
         private readonly bool _useMultipleSymbols;
+        private readonly string? _liveUniverse;
         private readonly ReactionMarketDataSource? _reactionSource;
         private readonly InMemoryReactionStore _reactionStore;
         private readonly IMarketSessionCalendar? _warmupCalendar;
@@ -1159,6 +1215,7 @@ public sealed class StructureWebApplicationTests
             bool simultaneousSituationSource = false,
             bool useRestartSource = false,
             bool useMultipleSymbols = false,
+            string? liveUniverse = null,
             ReactionMarketDataSource? reactionSource = null,
             InMemoryReactionStore? reactionStore = null,
             IMarketSessionCalendar? warmupCalendar = null,
@@ -1169,6 +1226,7 @@ public sealed class StructureWebApplicationTests
             _simultaneousSituationSource = simultaneousSituationSource;
             _useRestartSource = useRestartSource;
             _useMultipleSymbols = useMultipleSymbols;
+            _liveUniverse = liveUniverse;
             _reactionSource = reactionSource;
             _reactionStore = reactionStore ?? new InMemoryReactionStore();
             _warmupCalendar = warmupCalendar;
@@ -1329,12 +1387,22 @@ public sealed class StructureWebApplicationTests
             return evaluator.Evaluate(episode, [], start);
         }
 
-        private static Dictionary<string, string?> Settings() => new()
+        private Dictionary<string, string?> Settings()
         {
-            ["MarketData:Provider"] = "Fixture",
-            ["ConnectionStrings:MarketOpportunity"] =
-                "Server=localhost;Database=UnusedHostedTest;Integrated Security=true;TrustServerCertificate=true"
-        };
+            var settings = new Dictionary<string, string?>
+            {
+                ["MarketData:Provider"] = "Fixture",
+                ["ConnectionStrings:MarketOpportunity"] =
+                    "Server=localhost;Database=UnusedHostedTest;Integrated Security=true;TrustServerCertificate=true"
+            };
+            if (!string.IsNullOrWhiteSpace(_liveUniverse))
+            {
+                settings["MarketData:Provider"] = "Massive";
+                settings["Scanner:Universe:Symbols"] = _liveUniverse;
+            }
+
+            return settings;
+        }
     }
 
     private sealed class CapturingStore : IScannerStore

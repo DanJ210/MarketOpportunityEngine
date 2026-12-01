@@ -2,6 +2,7 @@
 @implements IAsyncDisposable
 @inject ScannerState Scanner
 @inject ScannerConfiguration Configuration
+@inject IConfiguration AppConfiguration
 @inject IJSRuntime JS
 
 <PageTitle>Market Opportunity Engine</PageTitle>
@@ -35,7 +36,7 @@
         </div>
     </header>
 
-    @if (_results.Count == 0)
+    @if (_overview.Count == 0)
     {
         <section class="symbol-overview" aria-labelledby="symbol-overview-heading">
             <h2 id="symbol-overview-heading">SYMBOL OVERVIEW</h2>
@@ -58,8 +59,8 @@
             </article>
             <article class="metric-card">
                 <span>SYMBOLS</span>
-                <strong>@_results.Select(result => result.Opportunity.Symbol).Distinct(StringComparer.Ordinal).Count()</strong>
-                <small>Each symbol is isolated by explicit session ID</small>
+                <strong>@_overview.Select(tile => tile.Symbol).Distinct(StringComparer.Ordinal).Count()</strong>
+                <small>@_results.Select(result => result.Opportunity.Symbol).Distinct(StringComparer.Ordinal).Count() with completed analysis · configured symbols awaiting data remain visible</small>
             </article>
             <article class="metric-card">
                 <span>SESSIONS</span>
@@ -78,17 +79,30 @@
             <div class="symbol-overview-grid">
                 @foreach (var tile in _overview)
                 {
-                    <a class="symbol-overview-card @tile.StatusClass"
-                       href="#@tile.DetailAnchor"
-                       aria-label="@OverviewAccessibleLabel(tile)">
-                        <strong>@tile.Result.Opportunity.Symbol</strong>
-                        <span class="symbol-overview-status">@tile.PrimaryStatus</span>
-                        <small class="symbol-overview-session">Session @tile.Result.Opportunity.SessionId</small>
-                        @if (tile.SecondaryContext is not null)
-                        {
-                            <span class="symbol-overview-context">@tile.SecondaryContext</span>
-                        }
-                    </a>
+                    @if (tile.Result is { } tileResult)
+                    {
+                        <a class="symbol-overview-card @tile.StatusClass"
+                           href="#@tile.DetailAnchor"
+                           aria-label="@OverviewAccessibleLabel(tile)">
+                            <strong>@tile.Symbol</strong>
+                            <span class="symbol-overview-status">@tile.PrimaryStatus</span>
+                            <small class="symbol-overview-session">Session @tileResult.Opportunity.SessionId</small>
+                            @if (tile.SecondaryContext is not null)
+                            {
+                                <span class="symbol-overview-context">@tile.SecondaryContext</span>
+                            }
+                        </a>
+                    }
+                    else
+                    {
+                        <div class="symbol-overview-card @tile.StatusClass"
+                             aria-label="@OverviewAccessibleLabel(tile)">
+                            <strong>@tile.Symbol</strong>
+                            <span class="symbol-overview-status">@tile.PrimaryStatus</span>
+                            <small class="symbol-overview-session">@(
+                                tile.SecondaryContext ?? "Configured in the live scanner universe")</small>
+                        </div>
+                    }
                 }
             </div>
         </section>
@@ -575,10 +589,13 @@
     private IReadOnlyList<ScannerAnalysisResult> _results = [];
     private IReadOnlyList<SymbolOverviewTile> _overview = [];
     private IJSObjectReference? _localTimeModule;
+    private IReadOnlyList<string> _configuredSymbols = [];
+    private IReadOnlyList<PriorSessionWarmupOutcome> _warmups = [];
 
     private sealed record SymbolOverviewTile(
-        ScannerAnalysisResult Result,
-        string DetailAnchor,
+        ScannerAnalysisResult? Result,
+        string Symbol,
+        string? DetailAnchor,
         string PrimaryStatus,
         string StatusClass,
         string? SecondaryContext);
@@ -633,12 +650,17 @@
         var result = Scanner.Read();
         _status = result.Status;
         _results = result.Results;
-        _overview = BuildOverview(_results);
+        _configuredSymbols = ReadConfiguredLiveSymbols();
+        _warmups = result.Warmups;
+        _overview = BuildOverview(_results, _configuredSymbols, _warmups);
     }
 
     private static IReadOnlyList<SymbolOverviewTile> BuildOverview(
-        IReadOnlyList<ScannerAnalysisResult> results) =>
-        results
+        IReadOnlyList<ScannerAnalysisResult> results,
+        IReadOnlyList<string> configuredSymbols,
+        IReadOnlyList<PriorSessionWarmupOutcome> warmups)
+    {
+        var completed = results
             .OrderBy(item => item.Opportunity.SessionId, StringComparer.Ordinal)
             .ThenBy(item => item.Opportunity.Symbol, StringComparer.Ordinal)
             .GroupBy(item => (item.Opportunity.Symbol, item.Opportunity.SessionId))
@@ -648,12 +670,51 @@
                 var (status, statusClass) = OverviewPrimaryStatus(result);
                 return new SymbolOverviewTile(
                     result,
+                    result.Opportunity.Symbol,
                     CreateDetailAnchor(result.Opportunity.Symbol, result.Opportunity.SessionId),
                     status,
                     statusClass,
                     OverviewSecondaryContext(result));
             })
+            .ToList();
+        var observedSymbols = new HashSet<string>(
+            completed.Select(tile => tile.Symbol),
+            StringComparer.OrdinalIgnoreCase);
+        var warmupsBySymbol = warmups
+            .GroupBy(item => item.Scope.Symbol, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(
+                group => group.Key,
+                group => group.OrderByDescending(item => item.Scope.CurrentSessionId, StringComparer.Ordinal)
+                    .First(),
+                StringComparer.OrdinalIgnoreCase);
+
+        foreach (var symbol in configuredSymbols.Where(symbol => observedSymbols.Add(symbol)))
+        {
+            var (status, statusClass, context) = warmupsBySymbol.TryGetValue(symbol, out var warmup)
+                ? OverviewWarmupStatus(warmup)
+                : ("WAITING FOR DATA", "overview-neutral", "Configured · no market events analyzed yet");
+            completed.Add(new SymbolOverviewTile(
+                null,
+                symbol,
+                null,
+                status,
+                statusClass,
+                context));
+        }
+
+        return completed
+            .OrderBy(item => item.Symbol, StringComparer.Ordinal)
+            .ThenBy(item => item.Result?.Opportunity.SessionId, StringComparer.Ordinal)
             .ToArray();
+    }
+
+    private IReadOnlyList<string> ReadConfiguredLiveSymbols()
+    {
+        var provider = AppConfiguration["MarketData:Provider"] ?? "Fixture";
+        return provider.Equals("Fixture", StringComparison.OrdinalIgnoreCase)
+            ? []
+            : MarketOpportunity.Infrastructure.ScannerUniverse.FromConfiguration(AppConfiguration);
+    }
 
     private static (string Status, string StatusClass) OverviewPrimaryStatus(ScannerAnalysisResult result)
     {
@@ -699,6 +760,22 @@
             : null;
     }
 
+    private static (string Status, string StatusClass, string Context) OverviewWarmupStatus(
+        PriorSessionWarmupOutcome warmup) =>
+        warmup.Status switch
+        {
+            PriorSessionWarmupStatus.Pending =>
+                ("WARMING UP", "overview-neutral", "Loading prior-session context"),
+            PriorSessionWarmupStatus.CompleteUsable =>
+                ("WAITING FOR ANALYSIS", "overview-neutral", "Prior-session context ready"),
+            PriorSessionWarmupStatus.Cancelled =>
+                ("CONTEXT CANCELLED", "overview-muted", warmup.Reason),
+            PriorSessionWarmupStatus.TimedOut or PriorSessionWarmupStatus.ProviderFailure =>
+                ("CURRENT SESSION ONLY", "overview-caution", warmup.Reason),
+            _ =>
+                ("CURRENT SESSION ONLY", "overview-muted", warmup.Reason)
+        };
+
     private string? DetailAnchorFor(ScannerAnalysisResult result) =>
         _overview.FirstOrDefault(tile => ReferenceEquals(tile.Result, result))?.DetailAnchor;
 
@@ -709,8 +786,10 @@
     private static string OverviewAccessibleLabel(SymbolOverviewTile tile)
     {
         var context = tile.SecondaryContext is null ? string.Empty : $", {tile.SecondaryContext}";
-        return $"{tile.Result.Opportunity.Symbol}, session {tile.Result.Opportunity.SessionId}, " +
-            $"{tile.PrimaryStatus}{context}. Jump to detailed analysis.";
+        return tile.Result is { } result
+            ? $"{tile.Symbol}, session {result.Opportunity.SessionId}, " +
+              $"{tile.PrimaryStatus}{context}. Jump to detailed analysis."
+            : $"{tile.Symbol}, {tile.PrimaryStatus}{context}. No detailed analysis is available yet.";
     }
 
     private string FreshnessClass(FeatureSnapshot features) =>
