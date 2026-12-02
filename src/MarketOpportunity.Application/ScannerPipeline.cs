@@ -695,6 +695,8 @@ public sealed class ScannerPipeline(
             if (draining)
             {
                 diagnostics?.ShutdownDrainStarted();
+                producerCancellation.Cancel();
+                channel.Writer.TryComplete();
                 try
                 {
                     await consumer.WaitAsync(

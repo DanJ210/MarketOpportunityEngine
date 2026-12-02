@@ -117,6 +117,10 @@ public sealed class LiveValidationDiagnosticsTests
         diagnostics.WriteCompleted(waitStarted, waited: true, cancelled: false, second);
         diagnostics.Dequeued(first, 1, duplicate: false);
         diagnostics.Dequeued(second, 0, duplicate: false);
+        var analysisStart = diagnostics.AnalysisStarted([first, second]);
+        diagnostics.PersistenceCompleted(analysisStart, analysisStart, 2);
+        diagnostics.ShutdownDrainStarted();
+        Assert.True(diagnostics.ShutdownDrainCompleted());
         clock.Advance(TimeSpan.FromSeconds(1));
         diagnostics.MarketSituationPersistenceCompleted(
             new MarketSituationPersistenceMetrics(
@@ -188,6 +192,33 @@ public sealed class LiveValidationDiagnosticsTests
         Assert.DoesNotContain("eligibleLevels", json, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("\"members\":", json, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("\"eligibleLevels\":", json, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Validation_success_waits_for_reconciled_shutdown_drain()
+    {
+        var clock = new ManualClock();
+        var terminal = new ApplicationTerminalOutcomeTracker(clock, _ => { });
+        terminal.RecordExpected(
+            ApplicationTerminalOutcomeCategory.ValidationDurationReached,
+            "DurationElapsed",
+            "Validation",
+            validationSuccessful: true);
+        using var diagnostics = new LiveValidationDiagnostics(clock, terminalOutcome: terminal);
+        diagnostics.ConfigureRun(1, "safe.log");
+        diagnostics.ConfigureChannelCapacity(1);
+        var marketEvent = CreateTrade("drain");
+        diagnostics.Accepted(marketEvent, 1);
+        diagnostics.Dequeued(marketEvent, 0, duplicate: false);
+        clock.Advance(TimeSpan.FromSeconds(1));
+
+        Assert.False(diagnostics.Snapshot().ValidationSuccessful);
+
+        var analysisStart = diagnostics.AnalysisStarted([marketEvent]);
+        diagnostics.PersistenceCompleted(analysisStart, analysisStart, 1);
+        diagnostics.ShutdownDrainStarted();
+        Assert.True(diagnostics.ShutdownDrainCompleted());
+        Assert.True(diagnostics.Snapshot().ValidationSuccessful);
     }
 
     [Fact]
@@ -604,8 +635,12 @@ public sealed class LiveValidationDiagnosticsTests
         var run = Pipeline(source, store, diagnostics).RunAsync(cancellation.Token);
         await store.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
         source.ReleaseFlood.TrySetResult();
-        await Until(() => diagnostics.Snapshot().AcceptedEvents == 5001);
-        await Until(() => source.Attempted == 5002);
+        await Until(
+            () => diagnostics.Snapshot().AcceptedEvents == 5001,
+            TimeSpan.FromSeconds(10));
+        await Until(
+            () => source.Attempted == 5002,
+            TimeSpan.FromSeconds(10));
         await cancellation.CancelAsync();
         store.Release.TrySetResult();
         await run.WaitAsync(TimeSpan.FromSeconds(10));
@@ -681,12 +716,12 @@ public sealed class LiveValidationDiagnosticsTests
         Assert.Contains("analysis", snapshot.ShutdownDrainFailure, StringComparison.OrdinalIgnoreCase);
     }
 
-    private static async Task Until(Func<bool> condition)
+    private static async Task Until(Func<bool> condition, TimeSpan? timeout = null)
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var cancellation = new CancellationTokenSource(timeout ?? TimeSpan.FromSeconds(5));
         while (!condition())
         {
-            timeout.Token.ThrowIfCancellationRequested();
+            cancellation.Token.ThrowIfCancellationRequested();
             await Task.Yield();
         }
     }

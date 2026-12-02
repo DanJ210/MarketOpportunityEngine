@@ -727,6 +727,10 @@ public sealed class LiveValidationDiagnostics : IDisposable
             var durationRequirementMet = _configuredDurationSeconds is null
                 or <= 0
                 || runtimeSeconds >= _configuredDurationSeconds.Value;
+            var drainReconciled = _channelCapacity == 0
+                || _shutdownDrainStatus == "Completed"
+                    && Value("accepted_events") == Value("duplicate_events")
+                        + Value("persistence_acknowledged_events");
             var currentOldestQueuedEventAgeMs = _queueItems.Count == 0
                 ? 0
                 : Math.Max(
@@ -758,7 +762,8 @@ public sealed class LiveValidationDiagnostics : IDisposable
                 terminalOutcome,
                 durationRequirementMet,
                 terminalOutcome is { ValidationSuccessful: true, Expected: true }
-                    && durationRequirementMet,
+                    && durationRequirementMet
+                    && drainReconciled,
                 _channelCapacity,
                 _channelCapacityReached,
                 _totalChannelWaitMs,

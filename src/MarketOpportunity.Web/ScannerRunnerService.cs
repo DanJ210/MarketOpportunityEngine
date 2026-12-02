@@ -6,10 +6,14 @@ namespace MarketOpportunity.Web;
 public sealed class ScannerRunnerService(
     IServiceScopeFactory scopeFactory,
     ApplicationTerminalOutcomeTracker terminalOutcome,
+    IHostApplicationLifetime lifetime,
     ILogger<ScannerRunnerService> logger) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        using var scannerCancellation = CancellationTokenSource.CreateLinkedTokenSource(
+            stoppingToken,
+            lifetime.ApplicationStopping);
         await using var scope = scopeFactory.CreateAsyncScope();
         var pipeline = scope.ServiceProvider.GetRequiredService<ScannerPipeline>();
         try
@@ -21,12 +25,12 @@ public sealed class ScannerRunnerService(
             var readinessStore = scope.ServiceProvider.GetService<IPreTradeReadinessStore>();
             if (tracker is not null && readinessStore is not null)
             {
-                tracker.Restore(await readinessStore.RestoreActiveAsync(stoppingToken));
+                tracker.Restore(await readinessStore.RestoreActiveAsync(scannerCancellation.Token));
             }
 
-            await pipeline.RunAsync(stoppingToken);
+            await pipeline.RunAsync(scannerCancellation.Token);
         }
-        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (scannerCancellation.IsCancellationRequested)
         {
             terminalOutcome.RecordExpected(
                 ApplicationTerminalOutcomeCategory.CancelledByRequestedShutdown,

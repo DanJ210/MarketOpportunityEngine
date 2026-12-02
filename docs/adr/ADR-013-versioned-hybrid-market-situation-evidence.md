@@ -1,7 +1,7 @@
 # ADR-013: Versioned hybrid MarketSituation evidence
 
 - **Status:** Accepted
-- **Decision:** Separate the complete `market-situation-v1` analytical candidate universe from its compact immutable selected-result assessment, persist the two contracts through normalized immutable SQL evidence, keep the complete universe out of normal runtime/read-model/UI paths, and expose persistence/host/launcher failure separately from analytical completeness. Correction Batches 1-4 establish domain, persistence, compact current-state/API/Blazor, bounded forensic, terminal-outcome, process-exit, diagnostics, and launcher-validation boundaries; sustained live validation remains later.
+- **Decision:** Separate the complete `market-situation-v1` analytical candidate universe from its compact immutable selected-result assessment, persist the two contracts through normalized immutable SQL evidence, keep the complete universe out of normal runtime/read-model/UI paths, and expose persistence/host/launcher failure separately from analytical completeness. Correction Batches 1-5 establish domain, persistence, compact current-state/API/Blazor, bounded forensic, terminal-outcome, process-exit, diagnostics, launcher-validation, cadence, and completed live-validation boundaries.
 
 ## Context
 
@@ -34,13 +34,13 @@ The analytical result was valid before persistence failed. A persistence failure
 - Queue capacity remains 5,000, full mode remains `Wait`, and no events are dropped or analytically rebated. Oldest-age instrumentation is an operational enqueue-attempt age, so it includes a single blocked writer when capacity is reached; it is not market event time.
 - Validation-launcher success requires matching child exit code, terminal outcome, shutdown trigger, configured/observed duration gate, diagnostics validity, artifact integrity, and validation-success markers. Missing, malformed, incomplete, terminal-failure, or contradictory evidence fails conservatively, including exit 0 plus ApplicationFailure. Process exit alone is insufficient.
 - The analytical definition remains `market-situation-v1`; `market-reaction-v1` remains unchanged and can project domain-equivalent pinned level/zone evidence. No scanner configuration version bump is required.
-- Raw historical trades remain unpersisted. A.2.6 remains paused through the completed corrective Batches 3-4 and pending Batch 5; `multi-session-structure-v1` and its pending Batch 2 direction are not changed.
+- Raw historical trades remain unpersisted. The corrective checkpoint is complete; A.2.6 remains paused at its completed offline Batches 1-2 and requires separate authorization before production Batch 3. `multi-session-structure-v1` is unchanged.
 
 ## Consequences
 
 - Batch 1 proves deterministic identity, analytical equivalence, reaction compatibility, legacy readability, bounded compact output, and collision rejection. Batch 2 proves clean/existing migration, idempotent replay, normalized large-set persistence, rollback/ retry safety, and immutable conflict detection.
 - Compact assessment identity changes from the legacy v1 identity because the full candidate array is replaced by its full SHA-256 commitment. Legacy rows retain their existing shape and identity; future v2 writes must be distinguishable by the versioned envelope and must never reuse a legacy row as if it were v2.
 - Production persistence and current production paths now use compact v2 evidence. Normal payload size is independent of candidate count, selected provenance remains explainable, and losing candidates require explicit forensic paging.
-- Correction Batches 1-4 are complete. Batch 5 offline, guarded-SQL, 100,005-candidate reuse, and sustained hosted validation pass. A meaningful regular-session live run remains pending; the corrective checkpoint is not closed and queue policy remains unchanged.
+- Correction Batches 1-5 are complete. Batch 5 offline, guarded-SQL, 100,005-candidate reuse, sustained-host, and regular-session AAPL IEX live validation pass; the final 600-second run reconciled every accepted event, completed its drain, and exited with launcher success. Queue policy remains unchanged.
 
 See [ADR-009](./ADR-009-market-situation-level-interaction.md), [ADR-010](./ADR-010-market-reaction-confirmation.md), [ADR-012](./ADR-012-structural-significance-and-multi-session-trend.md), [PROJECT_STATUS.md](../../PROJECT_STATUS.md), and [PRODUCT_ROADMAP.md](../../PRODUCT_ROADMAP.md#a24a-marketsituation).

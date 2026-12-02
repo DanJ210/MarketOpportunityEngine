@@ -99,20 +99,23 @@ public sealed class LiveValidationReportService(
         try
         {
             await base.StopAsync(cancellationToken);
-            await SaveAsync(cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            throw;
         }
         catch (Exception exception)
         {
-            diagnostics.RecordShutdownTrigger(ShutdownTrigger.ApplicationFailure);
-            terminalOutcome.RecordFailure(
-                ApplicationTerminalOutcomeCategory.BackgroundServiceFailure,
-                exception.GetType().Name,
-                nameof(LiveValidationReportService));
-            throw;
+            RecordFinalizationFailure(exception);
+        }
+
+        using var finalizationTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        try
+        {
+            await SaveAsync(finalizationTimeout.Token);
+        }
+        catch (Exception exception)
+        {
+            RecordFinalizationFailure(exception);
         }
     }
 
@@ -176,5 +179,15 @@ public sealed class LiveValidationReportService(
             }),
             cancellationToken);
         File.Move(temporary, target, overwrite: true);
+    }
+
+    private void RecordFinalizationFailure(Exception exception)
+    {
+        diagnostics.RecordShutdownTrigger(ShutdownTrigger.ApplicationFailure);
+        terminalOutcome.RecordFailure(
+            ApplicationTerminalOutcomeCategory.BackgroundServiceFailure,
+            exception.GetType().Name,
+            nameof(LiveValidationReportService));
+        logger.LogCritical(exception, "Live validation diagnostics could not be finalized.");
     }
 }

@@ -16,6 +16,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace MarketOpportunity.IntegrationTests;
 
@@ -369,6 +370,75 @@ public sealed class LiveValidationInstrumentationTests
     }
 
     [Fact]
+    public async Task Report_service_finalizes_after_shutdown_token_expires()
+    {
+        var session = "a1-finalize-" + Guid.NewGuid().ToString("N");
+        var directory = Path.Combine(Path.GetTempPath(), session);
+        var logPath = LiveValidationSession.ApplicationLogPath(directory, session);
+        try
+        {
+            using var host = BuildEvidenceHost(session, directory, logPath, durationSeconds: 600);
+            using var startTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            await host.StartAsync(startTimeout.Token);
+            var reportService = host.Services.GetServices<IHostedService>()
+                .OfType<LiveValidationReportService>()
+                .Single();
+            using var expiredShutdown = new CancellationTokenSource();
+            await expiredShutdown.CancelAsync();
+
+            await reportService.StopAsync(expiredShutdown.Token);
+
+            var output = Path.Combine(directory, session + ".diagnostics.json");
+            Assert.True(File.Exists(output));
+            using var final = JsonDocument.Parse(await File.ReadAllTextAsync(output));
+            Assert.Equal(session, final.RootElement.GetProperty("sessionId").GetString());
+        }
+        finally
+        {
+            if (Directory.Exists(directory)) { Directory.Delete(directory, recursive: true); }
+        }
+    }
+
+    [Fact]
+    public async Task Scanner_observes_application_stopping_before_host_stop_is_invoked()
+    {
+        var lifetime = new ControlledApplicationLifetime();
+        var source = new ApplicationStoppingSource();
+        var store = new ApplicationStoppingStore();
+        var scannerState = new ScannerState();
+        var services = new ServiceCollection()
+            .AddSingleton<ScannerConfiguration>()
+            .AddSingleton<ScannerState>(scannerState)
+            .AddScoped<ScannerPipeline>(_ => new ScannerPipeline(
+                source,
+                store,
+                scannerState,
+                new ScannerConfiguration(),
+                new FeatureCalculator(),
+                new MomentumContinuationDetector(),
+                TimeProvider.System))
+            .BuildServiceProvider();
+        await using var provider = services;
+        var runner = new ScannerRunnerService(
+            provider.GetRequiredService<IServiceScopeFactory>(),
+            new ApplicationTerminalOutcomeTracker(TimeProvider.System, _ => { }),
+            lifetime,
+            NullLogger<ScannerRunnerService>.Instance);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+        await runner.StartAsync(timeout.Token);
+        await store.Persisted.Task.WaitAsync(timeout.Token);
+        lifetime.StopApplication();
+        while (scannerState.Read().Status.Message != "The market-data stream stopped.")
+        {
+            await Task.Delay(10, timeout.Token);
+        }
+
+        await runner.StopAsync(timeout.Token);
+        Assert.Equal(1, store.PersistedEvents);
+    }
+
+    [Fact]
     public void Session_log_redacts_connection_strings_provider_keys_and_credential_assignments()
     {
         const string password = "SuperSecretPass123!";
@@ -525,6 +595,58 @@ public sealed class LiveValidationInstrumentationTests
                 100m,
                 10);
             await Task.CompletedTask;
+        }
+    }
+
+    private sealed class ControlledApplicationLifetime : IHostApplicationLifetime
+    {
+        private readonly CancellationTokenSource _started = new();
+        private readonly CancellationTokenSource _stopping = new();
+        private readonly CancellationTokenSource _stopped = new();
+
+        public CancellationToken ApplicationStarted => _started.Token;
+        public CancellationToken ApplicationStopping => _stopping.Token;
+        public CancellationToken ApplicationStopped => _stopped.Token;
+
+        public void StopApplication() => _stopping.Cancel();
+    }
+
+    private sealed class ApplicationStoppingSource : ILiveMarketDataSource
+    {
+        public async IAsyncEnumerable<MarketEvent> ReadEventsAsync(
+            [EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            var now = DateTimeOffset.UtcNow;
+            yield return new TradeEvent(
+                "AAPL",
+                "application-stop",
+                now,
+                now,
+                "ApplicationStopping",
+                "one",
+                100m,
+                1);
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+        }
+    }
+
+    private sealed class ApplicationStoppingStore : IScannerStore
+    {
+        public int PersistedEvents { get; private set; }
+        public TaskCompletionSource Persisted { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task PersistRunAsync(
+            ScannerConfiguration configuration,
+            IReadOnlyCollection<MarketEvent> marketEvents,
+            FeatureSnapshot featureSnapshot,
+            Opportunity opportunity,
+            TradePlan tradePlan,
+            CancellationToken cancellationToken)
+        {
+            PersistedEvents += marketEvents.Count;
+            Persisted.TrySetResult();
+            return Task.CompletedTask;
         }
     }
 

@@ -97,6 +97,9 @@ public sealed class AlpacaMarketDataSource(
             diagnostics?.Transition(connectionId, "ReconnectAttempt");
         }
         using var socket = new ClientWebSocket();
+        using var abortRegistration = cancellationToken.Register(
+            static state => ((ClientWebSocket)state!).Abort(),
+            socket);
         try
         {
             var streamUri = new Uri(StreamBaseUri, options.Feed);
