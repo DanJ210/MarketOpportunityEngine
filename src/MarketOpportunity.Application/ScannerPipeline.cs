@@ -66,6 +66,12 @@ public interface IMarketSituationStore
     }
 }
 
+public interface IMarketSituationPersistenceDispatcher
+{
+    Task EnqueueAsync(MarketSituationEvaluation evaluation, CancellationToken cancellationToken);
+    Task CompleteAsync(CancellationToken cancellationToken);
+}
+
 public sealed record MarketSituationPersistenceMetrics(
     bool CandidateSetCreated,
     bool CandidateSourcesCreated,
@@ -379,7 +385,8 @@ public sealed class ScannerPipeline(
     PreTradeReadinessTracker? readinessTracker = null,
     IPreTradeReadinessStore? readinessStore = null,
     IMarketSituationStore? marketSituationStore = null,
-    MarketReactionTracker? marketReactionTracker = null)
+    MarketReactionTracker? marketReactionTracker = null,
+    IMarketSituationPersistenceDispatcher? marketSituationPersistenceDispatcher = null)
 {
     private static readonly TimeSpan LiveAnalysisInterval = TimeSpan.FromSeconds(5);
     private const int LiveChannelCapacity = 5_000;
@@ -750,6 +757,13 @@ public sealed class ScannerPipeline(
                 }
             }
 
+            if (marketSituationPersistenceDispatcher is not null)
+            {
+                await marketSituationPersistenceDispatcher
+                    .CompleteAsync(persistenceCancellation.Token)
+                    .WaitAsync(_livePipelineOptions.GracefulShutdownTimeout, timeProvider);
+            }
+
             await consumer;
             await producer;
             if (!draining)
@@ -1060,7 +1074,9 @@ public sealed class ScannerPipeline(
                             readinessEvaluation.PersistAssessment,
                             persistenceCancellation.Token);
                     }
-                    if (marketSituationStore is not null && refreshMarketSituation)
+                    if (marketSituationStore is not null
+                        && refreshMarketSituation
+                        && marketSituationPersistenceDispatcher is null)
                     {
                         var marketSituationPersistenceStart = timeProvider.GetTimestamp();
                         try
@@ -1097,6 +1113,13 @@ public sealed class ScannerPipeline(
                                 exception.GetType().Name);
                             throw;
                         }
+                    }
+                    else if (marketSituationPersistenceDispatcher is not null
+                             && refreshMarketSituation)
+                    {
+                        await marketSituationPersistenceDispatcher.EnqueueAsync(
+                            marketSituationEvaluation,
+                            persistenceCancellation.Token);
                     }
                     if (marketReactionTracker is not null)
                     {

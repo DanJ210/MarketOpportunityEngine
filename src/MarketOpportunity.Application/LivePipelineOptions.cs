@@ -2,7 +2,7 @@ namespace MarketOpportunity.Application;
 
 public sealed record LivePipelineOptions
 {
-    public const int DefaultGracefulShutdownTimeoutSeconds = 20;
+    public const int DefaultGracefulShutdownTimeoutSeconds = 300;
     public const int DefaultMarketSituationRefreshIntervalSeconds = 900;
 
     public int GracefulShutdownTimeoutSeconds { get; init; } =

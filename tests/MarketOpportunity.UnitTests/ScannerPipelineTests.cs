@@ -456,7 +456,8 @@ public sealed class ScannerPipelineTests
                 Assert.Single(scannerState.Read().Warmups).Status);
 
             release.SetResult(UnavailableWarmup("MOE", "warmup-session"));
-            await WaitUntilAsync(() => store.Runs.Count == 1);
+            await WaitUntilAsync(() => store.Runs.Count == 1
+                && scannerState.Read().Results.Count == 1);
             var result = Assert.Single(scannerState.Read().Results);
             Assert.Equal(
                 PriorSessionContextStatus.Unavailable,

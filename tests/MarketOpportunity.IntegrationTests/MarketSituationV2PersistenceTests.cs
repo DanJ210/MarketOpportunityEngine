@@ -5,8 +5,12 @@ using MarketOpportunity.Analytics;
 using MarketOpportunity.Application;
 using MarketOpportunity.Domain;
 using MarketOpportunity.Infrastructure;
+using MarketOpportunity.Web;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace MarketOpportunity.IntegrationTests;
 
@@ -14,6 +18,41 @@ public sealed class MarketSituationV2PersistenceTests
 {
     private static readonly DateTimeOffset Start =
         new(2026, 11, 27, 14, 30, 0, TimeSpan.Zero);
+
+    [Fact]
+    public async Task Persistence_dispatcher_runs_serial_background_writes_and_waits_for_drain()
+    {
+        var probe = new ConcurrentPersistenceProbe();
+        await using var services = new ServiceCollection()
+            .AddSingleton(probe)
+            .AddSingleton<TimeProvider>(TimeProvider.System)
+            .AddSingleton(new ApplicationTerminalOutcomeTracker(TimeProvider.System, _ => { }))
+            .AddSingleton<IHostApplicationLifetime, TestHostLifetime>()
+            .AddScoped<IMarketSituationStore, BlockingMarketSituationStore>()
+            .AddSingleton<IMarketSituationPersistenceDispatcher>(
+                serviceProvider => new MarketSituationPersistenceDispatcher(
+                    serviceProvider.GetRequiredService<IServiceScopeFactory>(),
+                    serviceProvider.GetRequiredService<ApplicationTerminalOutcomeTracker>(),
+                    serviceProvider.GetRequiredService<IHostApplicationLifetime>(),
+                    NullLogger<MarketSituationPersistenceDispatcher>.Instance,
+                    serviceProvider.GetRequiredService<TimeProvider>()))
+            .BuildServiceProvider();
+        var dispatcher = services.GetRequiredService<IMarketSituationPersistenceDispatcher>();
+
+        foreach (var index in Enumerable.Range(1, 4))
+        {
+            await dispatcher.EnqueueAsync(
+                Evaluation($"DISPATCH{index}", $"session-{index}", 2),
+                CancellationToken.None);
+        }
+
+        await probe.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(1, probe.MaximumActive);
+        probe.Release.TrySetResult();
+        await dispatcher.CompleteAsync(CancellationToken.None);
+        Assert.Equal(4, probe.Completed);
+        Assert.Equal(0, probe.Active);
+    }
 
     [Fact]
     public async Task Normalized_candidate_set_and_compact_assessment_round_trip_idempotently()
@@ -619,6 +658,79 @@ public sealed class MarketSituationV2PersistenceTests
             $"confirmation-{id}",
             "features-v16",
             "session-swing-fractal-v1");
+    }
+
+    private sealed class ConcurrentPersistenceProbe
+    {
+        private int _active;
+        private int _completed;
+        private int _maximumActive;
+
+        public TaskCompletionSource Started { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public int Active => Volatile.Read(ref _active);
+        public int Completed => Volatile.Read(ref _completed);
+        public int MaximumActive => Volatile.Read(ref _maximumActive);
+
+        public async Task PersistAsync()
+        {
+            var active = Interlocked.Increment(ref _active);
+            InterlockedExtensions.Max(ref _maximumActive, active);
+            if (active >= 1)
+            {
+                Started.TrySetResult();
+            }
+            try
+            {
+                await Release.Task;
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _active);
+                Interlocked.Increment(ref _completed);
+            }
+        }
+    }
+
+    private static class InterlockedExtensions
+    {
+        public static void Max(ref int target, int value)
+        {
+            var current = Volatile.Read(ref target);
+            while (value > current)
+            {
+                var observed = Interlocked.CompareExchange(ref target, value, current);
+                if (observed == current)
+                {
+                    return;
+                }
+                current = observed;
+            }
+        }
+    }
+
+    private sealed class BlockingMarketSituationStore(ConcurrentPersistenceProbe probe)
+        : IMarketSituationStore
+    {
+        public Task PersistAsync(
+            MarketSituationAssessment assessment,
+            CancellationToken cancellationToken) =>
+            probe.PersistAsync();
+
+        public Task PersistAsync(
+            MarketSituationEvaluation evaluation,
+            CancellationToken cancellationToken) =>
+            probe.PersistAsync();
+    }
+
+    private sealed class TestHostLifetime : IHostApplicationLifetime
+    {
+        public CancellationToken ApplicationStarted => CancellationToken.None;
+        public CancellationToken ApplicationStopping => CancellationToken.None;
+        public CancellationToken ApplicationStopped => CancellationToken.None;
+        public void StopApplication() { }
     }
 
     private static TradeEvent Trade(

@@ -11,7 +11,7 @@ The fixture is finite and replayed once at startup. Live adapters produce contin
 
 Fixture events are processed in-process. Live canonical events pass through a bounded .NET `Channel<MarketEvent>` between ingestion and analysis, with explicit capacity, single-writer/reader settings, cancellation, and a documented wait/drop policy. Backpressure (`BoundedChannelFullMode.Wait`) prevents silent event loss.
 
-On normal live-scanner shutdown, stop accepting new input, complete and drain the channel, finish analysis of already accepted pending work, and attempt its persistence within a validated bounded timeout. Host cancellation alone must not make accepted work appear successfully drained. A timeout or processing/persistence failure is surfaced with explicit remaining-work accounting. The current operational default is 20 seconds; this value is configuration, not an unbounded guarantee.
+On normal live-scanner shutdown, stop accepting new input, complete and drain the channel, finish analysis of already accepted pending work, and attempt ordinary plus queued MarketSituation persistence within a validated bounded timeout. Host cancellation alone must not make accepted work appear successfully drained. A timeout or processing/persistence failure is surfaced with explicit remaining-work accounting. The current operational default is 300 seconds; this value is configuration, not an unbounded guarantee.
 
 ## Consequences
 

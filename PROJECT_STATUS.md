@@ -1,6 +1,6 @@
 # Current Project Status
 
-**Current checkpoint:** MarketSituation provenance + persistence corrective checkpoint: COMPLETE; A.2.6 remains IN PROGRESS / PRODUCTION PAUSED
+**Current checkpoint:** All-symbol live throughput hardening: COMPLETE. MarketSituation correction is COMPLETE; A.2.6 remains IN PROGRESS / PRODUCTION PAUSED
 **A.2.6 Structural Significance + Multi-Session Trend Context:** IN PROGRESS / PRODUCTION PAUSED
 **Updated:** 2026-12-02
 
@@ -16,6 +16,7 @@
 - **A.2.5 Live Prior-Session Historical Context:** COMPLETE
 - **A.2.6 Structural Significance + Multi-Session Trend Context:** IN PROGRESS
 - **MarketSituation provenance + persistence correction:** COMPLETE
+- **All-symbol live throughput hardening:** COMPLETE
 
 **A.2.4b internal batch status:**
 
@@ -47,7 +48,7 @@
 - **Correction Batch 4 - Operational Hardening + Launcher/Host Consequences:** COMPLETE
 - **Correction Batch 5 - Sustained Host + Bounded Live Validation/Final Closeout:** COMPLETE
 
-**Immediate next task:** Obtain separate owner authorization before beginning A.2.6 production Batch 3. The MarketSituation corrective checkpoint is complete; A.2.6 Batches 1-2 remain complete offline and production integration remains paused.
+**Immediate next task:** Obtain separate owner authorization before beginning A.2.6 production Batch 3. The bounded AAPL and configured-universe live hardening checkpoints are complete; A.2.6 Batches 1-2 remain complete offline and production integration remains paused.
 
 ## Current state
 
@@ -64,6 +65,8 @@ Correction Batch 4 formalizes application-terminal outcomes with first-failure-w
 Batch 5 live evidence showed repeated creation of large candidate sets as the immediate sustained-load bottleneck: a 600-second eight-symbol run created 18 candidate sets, persisted 2,534,806 members, spent 313.690 seconds in MarketSituation persistence, filled the 5,000-event channel, and timed out its graceful drain. Live ingestion and ordinary five-second analyses now retain their cadence, while expensive MarketSituation evaluation/persistence defaults to one refresh per 15 minutes per symbol/session through `Operations:MarketSituationRefreshIntervalSeconds`. The first assessment remains immediate, and MarketReaction continues advancing against the latest pinned assessment. This is operational throttling rather than the final candidate-universe reuse correction.
 
 Batch 5 offline and guarded SQL work is complete. The final 2026-12-02 regular-session AAPL IEX run lasted **600.896 seconds**, processed and persisted all **3,750/3,750** accepted events in **86** batches, reached maximum channel depth **507/5,000**, recorded **0** channel waits and **0** processing/persistence failures, drained to **0** remaining events, exited 0, and was classified `LauncherSucceeded=true`. The 15-minute MarketSituation cadence performed one successful **174,509-member / 175-batch / 50.161-second** write with a **4,263-byte** compact assessment. Shutdown disconnected the provider at duration completion, persisted the final batch, reported `drainStatus=Completed`, and emitted `ValidationDurationReached` with validation success. Batch 5 and the corrective checkpoint are COMPLETE.
+
+The subsequent configured-universe run started eight Alpaca symbols and failed after 148.777 seconds with an `OutOfMemoryException` while four historical SIP sessions were being materialized concurrently. Memory, identity-query, and synchronous-write defects were corrected: warm-up concurrency defaults to 2, scanner identity reads are indexed/no-tracking and batch scoped, the scanner change tracker is cleared after every save, and complete MarketSituation evidence drains through a bounded serial dispatcher with independent EF scopes while ordinary event persistence continues. The final all-symbol run requested 600 seconds and observed **608.328 seconds**, processed and persisted **55,137/55,137** events across **245** batches, completed drain with **0 remaining**, and exited with launcher success. The main channel did reach capacity and writer waits/queue age peaked at **284.604 / 209.632 seconds**, so this run proves bounded recovery and no exception, not zero-lag live tracking.
 
 A.2.3b adds the tracked-candidate and readiness layer. `tracked-opportunity-selection-v1` pins one immutable `PlanDefined` TradePlan per symbol/session when the opportunity direction agrees, publication is Active, required current data is valid, and risk/reward to Target 1 are positive; newer plans never move a tracked candidate's geometry. The PR #2 corrections advance readiness to `pre-trade-readiness-v2`, retaining the same states but checking current quote freshness, preserving terminal assessments/history, and reporting `CurrentSessionOnly` honestly because the approved rules do not consume prior-session levels. Available prior context alone no longer claims enhancement. Live startup and health ticks persist lifecycle reconciliation without new analyses; expiry uses the pinned validity boundary, session transitions require strictly later event-time observations, and late-session inputs remain isolated. EntryReady still combines only existing approved outputs; no indicator was added. `Scanner:PreTrade:ApproachDistanceRiskMultiple` remains the provisional, uncalibrated 1.0 development default; A.2.4a introduced `MarketSituation` thresholds in `scanner-config-v18`. A.2.4b added provisional reaction confirmation distance (0.10%) and unresolved episode duration (300 seconds). A.2.6 advances the shared material configuration to `scanner-config-v20` with separate provisional multi-session zone-merge and equality settings, without changing feature, Momentum, TradePlan, selection, readiness, situation, or reaction definition versions.
 
@@ -88,6 +91,8 @@ The scanner does not know the user's actual holdings; readiness states describe 
 ## Latest validation
 
 **AAPL-only cadence live validation: COMPLETE.** The final 2026-12-02 regular-session run requested one symbol for 600 seconds and observed **600.896 seconds**. All **3,750/3,750** accepted events were analyzed and persistence-acknowledged, with **0 duplicates, 0 channel waits, 0 processing failures, 0 persistence failures, and 0 remaining events**. Maximum channel depth was **507/5,000**. The single MarketSituation write contained **174,509 members in 175 batches**, completed in **50.161 seconds**, and produced a **4,263-byte** compact assessment. Shutdown completed the drain, reported `DurationElapsed` / `ValidationDurationReached` / `exitCode=0`, and the launcher classified the run successful. The earlier export-cancellation and stop-order defects are covered by focused tests and are not present in this run.
+
+**All-symbol live throughput hardening: COMPLETE (bounded/delayed live mode).** The final 2026-12-02 configured-universe run requested eight symbols for 600 seconds and observed **608.328 seconds**. It produced/accepted/dequeued/analyzed/persistence-acknowledged **55,137 / 55,137 / 55,137 / 55,137 / 55,137** events across **245 batches**, with **0 duplicates, 0 processing failures, 0 persistence failures, and 0 remaining events**. The channel reached capacity and recorded **5 backpressure waits**, **284.604 seconds** total writer wait, **209.632 seconds** maximum queued age, and **23.2 seconds** as the p95 creation-to-analysis upper bound; after the 600-second duration boundary, bounded reconciliation completed and launcher success remained true. Seven successful MarketSituation writes persisted **539,826 members**, with a **91.594-second** maximum write and **208,161** maximum candidates. `MaximumConcurrentWarmups` is 2, identity reads are indexed batch-range/no-tracking, the scanner change tracker is cleared after each save, and candidate writes use a serial independent-scope dispatcher with a 300-second drain budget. This validates durable completion, not zero-lag behavior; queue saturation remains an explicit operational limitation.
 
 **Live MarketSituation cadence hardening: COMPLETE.** The live pipeline evaluates/persists MarketSituation immediately for a new symbol/session and then at the configured per-scope interval, default 900 seconds, while five-second ordinary event batches continue through feature/opportunity persistence and MarketReaction processing. Focused `ScannerPipelineTests` passed **25/25**, the full offline unit suite passed **562/562**, hosted shutdown coverage passed **4/4**, and the final AAPL live run observed one MarketSituation write during 600 seconds. Separate stable candidate-universe reuse remains a future optimization, not a closeout blocker.
 
@@ -143,8 +148,8 @@ The approved implementation is divided into four batches, all COMPLETE: **Batch 
 
 **A.2.5 Batches 1-4: COMPLETE.** Historical contracts and bounded Alpaca SIP infrastructure are implemented, approved results reconstruct into the existing prior-context contract, and production live Alpaca warm-up is integrated before first eligible symbol/session analysis. Final offline, hosted, and guarded provider evidence is recorded above.
 
-**Immediate next task:** Obtain separate owner authorization before beginning A.2.6 production Batch 3. Corrective Batch 5 and the overall MarketSituation corrective checkpoint are complete.
+**Immediate next task:** Obtain separate owner authorization before beginning A.2.6 production Batch 3. Corrective Batch 5, bounded AAPL validation, and configured-universe bounded live validation are complete.
 
-**Current blockers:** The corrective checkpoint has no remaining blocker. A.2.6 production integration remains paused because Batch 3 is NOT STARTED and requires separate owner authorization; A.2.6 Batches 1-2 are COMPLETE offline.
+**Current blockers:** No remaining blocker exists for the bounded live validation checkpoint. It should not be read as zero-lag market-day proof: the successful configured-universe run saturated the 5,000-event channel during startup and recovered with multi-minute event age. A.2.6 production integration remains paused because Batch 3 is NOT STARTED and requires separate owner authorization; A.2.6 Batches 1-2 are COMPLETE offline.
 
 Live-gap recovery, outcome tracking, backtesting, ML/ONNX inference, broker integration, and order execution remain outside approved scope. See the [product roadmap](./PRODUCT_ROADMAP.md) for durable direction and boundaries.

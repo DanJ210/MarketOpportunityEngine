@@ -11,6 +11,86 @@ namespace MarketOpportunity.IntegrationTests;
 public sealed class SqlServerPersistenceTests
 {
     [Fact]
+    public async Task Live_scanner_store_releases_persisted_entities_from_long_lived_context()
+    {
+        var connectionString = GetTestConnectionString();
+        var token = Guid.NewGuid().ToString("N")[..16];
+        var symbol = $"MEM{token}";
+        var sessionId = $"memory-session-{token}";
+        var configuration = new ScannerConfiguration
+        {
+            Version = $"memory-config-{token}",
+            FeatureSetVersion = $"memory-features-{token}"
+        };
+        var start = new DateTimeOffset(2026, 12, 2, 14, 30, 0, TimeSpan.Zero);
+        MarketEvent[] events =
+        [
+            new TradeEvent(symbol, sessionId, start, start, "MemoryFixture", "1", 100m, 10),
+            new TradeEvent(symbol, sessionId, start.AddSeconds(1), start.AddSeconds(1), "MemoryFixture", "2", 101m, 10),
+            new TradeEvent(symbol, sessionId, start.AddSeconds(2), start.AddSeconds(2), "MemoryFixture", "3", 102m, 10),
+            new TradeEvent(symbol, sessionId, start.AddSeconds(3), start.AddSeconds(3), "MemoryFixture", "4", 103m, 10)
+        ];
+        var first = Analyze(events.Take(2).ToArray(), configuration);
+        var second = Analyze(events, configuration);
+        var schemaReady = false;
+        try
+        {
+            await using (var setupContext = CreateContext(connectionString))
+            {
+                if (!await setupContext.Database.EnsureCreatedAsync())
+                {
+                    await setupContext.Database.MigrateAsync();
+                }
+            }
+            schemaReady = true;
+
+            await using var context = CreateContext(connectionString);
+            var store = new EfScannerStore(context);
+            await store.PersistRunAsync(
+                configuration,
+                events.Take(2).ToArray(),
+                first.Features,
+                first.Opportunity,
+                first.TradePlan,
+                CancellationToken.None);
+            Assert.Empty(context.ChangeTracker.Entries());
+
+            await store.PersistRunAsync(
+                configuration,
+                events,
+                second.Features,
+                second.Opportunity,
+                second.TradePlan,
+                CancellationToken.None);
+            Assert.Empty(context.ChangeTracker.Entries());
+            Assert.Equal(4, await context.MarketEvents.CountAsync(
+                item => item.Symbol == symbol && item.SessionId == sessionId));
+        }
+        finally
+        {
+            if (schemaReady)
+            {
+                await using var cleanupContext = CreateContext(connectionString);
+                await cleanupContext.TradePlans
+                    .Where(item => item.Symbol == symbol && item.SessionId == sessionId)
+                    .ExecuteDeleteAsync();
+                await cleanupContext.Opportunities
+                    .Where(item => item.Symbol == symbol && item.SessionId == sessionId)
+                    .ExecuteDeleteAsync();
+                await cleanupContext.FeatureSnapshots
+                    .Where(item => item.Symbol == symbol && item.SessionId == sessionId)
+                    .ExecuteDeleteAsync();
+                await cleanupContext.MarketEvents
+                    .Where(item => item.Symbol == symbol && item.SessionId == sessionId)
+                    .ExecuteDeleteAsync();
+                await cleanupContext.ConfigurationSnapshots
+                    .Where(item => item.Version == configuration.Version)
+                    .ExecuteDeleteAsync();
+            }
+        }
+    }
+
+    [Fact]
     public async Task Market_situation_history_is_immutable_idempotent_and_round_trips()
     {
         var connectionString = GetTestConnectionString();

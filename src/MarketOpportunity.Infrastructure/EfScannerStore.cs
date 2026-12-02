@@ -45,21 +45,30 @@ public sealed class EfScannerStore(MarketOpportunityDbContext dbContext) : IScan
                 $"Configuration version '{configuration.Version}' is immutable and already has different values.");
         }
 
+        var incomingEvents = marketEvents
+            .Select(item => (Event: item, Identity: MarketEventIdentity.Create(item)))
+            .GroupBy(item => item.Identity, StringComparer.Ordinal)
+            .Select(group => group.First())
+            .ToArray();
+        var firstEventTimeUtc = incomingEvents.Min(item => item.Event.EventTimeUtc);
+        var lastEventTimeUtc = incomingEvents.Max(item => item.Event.EventTimeUtc);
         var existingIdentities = await dbContext.MarketEvents
+            .AsNoTracking()
             .Where(item => item.Symbol == featureSnapshot.Symbol
-                && item.SessionId == featureSnapshot.SessionId)
+                && item.SessionId == featureSnapshot.SessionId
+                && item.EventTimeUtc >= firstEventTimeUtc
+                && item.EventTimeUtc <= lastEventTimeUtc)
             .Select(item => item.EventIdentity)
             .ToListAsync(cancellationToken);
         var existingIdentitySet = existingIdentities.ToHashSet(StringComparer.Ordinal);
-        foreach (var marketEvent in marketEvents)
+        foreach (var item in incomingEvents)
         {
-            var eventIdentity = MarketEventIdentity.Create(marketEvent);
-            if (!existingIdentitySet.Add(eventIdentity))
+            if (!existingIdentitySet.Add(item.Identity))
             {
                 continue;
             }
 
-            dbContext.MarketEvents.Add(ToEntity(marketEvent, eventIdentity));
+            dbContext.MarketEvents.Add(ToEntity(item.Event, item.Identity));
         }
 
         if (!await dbContext.FeatureSnapshots.AnyAsync(
@@ -149,6 +158,7 @@ public sealed class EfScannerStore(MarketOpportunityDbContext dbContext) : IScan
         }
 
         await dbContext.SaveChangesAsync(cancellationToken);
+        dbContext.ChangeTracker.Clear();
     }
 
     private static MarketEventEntity ToEntity(MarketEvent marketEvent, string identity) =>

@@ -169,7 +169,7 @@ public sealed record PriorSessionWarmupResult(
 
 public sealed record PriorSessionWarmupOptions(
     int TimeoutSeconds = 120,
-    int MaximumConcurrentWarmups = 4)
+    int MaximumConcurrentWarmups = 2)
 {
     public TimeSpan Timeout => TimeSpan.FromSeconds(TimeoutSeconds);
 

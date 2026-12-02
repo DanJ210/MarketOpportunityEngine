@@ -16,6 +16,14 @@ This document records concise final evidence for completed milestone-level capab
 - **Operational safeguards:** persisted compact AssessmentJson remains limited to 16 KiB; normal current models are limited to 32 KiB; forensic pages default/max at 64 members and 64 KiB. The existing 5,000-event bounded channel and `Wait` full mode are unchanged. Launcher success now requires exit code plus terminal, shutdown, duration, completed-drain, artifact, and validation-success evidence.
 - Durable decision: [ADR-013](./docs/adr/ADR-013-versioned-hybrid-market-situation-evidence.md). Detailed chronology: [Batch 2](./docs/archive/VALIDATION_HISTORY.md#marketsituation-provenance--persistence-correction-batch-2-2026-11-27) and [Batch 1](./docs/archive/VALIDATION_HISTORY.md#marketsituation-provenance--persistence-correction-batch-1-2026-11-27).
 
+## All-Symbol Live Throughput Hardening
+
+- **Status:** COMPLETE for bounded/delayed live mode.
+- **Observed failure:** A configured-universe AAPL/MSFT/SPY/NOK/GOOGL/AMZN/TSLA/YM run produced **10,251** canonical events but terminated after **148.777 seconds** with `OutOfMemoryException` before its first successful persistence batch. Four concurrent historical SIP retrievals completed with **548,144**, **671,454**, **676,558**, and **725,105** records, confirming multi-session raw-history materialization as the principal memory pressure.
+- **Second-run evidence:** The first safeguards removed the OOM and the SQL identity-query timeout, but six initial MarketSituation writes of approximately 50-97 seconds each filled the 5,000-event channel and timed out shutdown.
+- **Safeguards:** default prior-session warm-up concurrency is now **2**; `EfScannerStore` uses an indexed event-time range with no-tracking reads instead of a large `Contains` set or the complete symbol/session; its long-lived EF change tracker is cleared after every successful save; and complete MarketSituation evidence is dispatched through a bounded single-worker queue with independent EF scopes and a 300-second graceful-drain budget. Candidate-member batches remain 1,000.
+- **Final live validation:** The configured-universe run observed **608.328 seconds** and produced/accepted/dequeued/analyzed/acknowledged **55,137 / 55,137 / 55,137 / 55,137 / 55,137** events across **245** persistence batches. It recorded 0 processing/persistence failures, 0 duplicates, and 0 remaining work; drain completed; terminal validation and launcher both succeeded. The channel reached **5,000**, with **5** waits, **284.604 seconds** total writer wait, and **209.632 seconds** maximum queue age before recovery. Seven MarketSituation writes persisted **539,826 members**, with **91.594 seconds** maximum write latency and no failed writes. Full offline units pass **563/563**, and guarded scanner SQL persistence passes **9/9**.
+
 ## A.1 Live Scanner Validation
 
 - **Status:** COMPLETE.
