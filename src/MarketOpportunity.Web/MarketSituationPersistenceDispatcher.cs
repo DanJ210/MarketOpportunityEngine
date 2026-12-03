@@ -13,7 +13,7 @@ public sealed class MarketSituationPersistenceDispatcher(
     ILogger<MarketSituationPersistenceDispatcher> logger,
     TimeProvider timeProvider,
     LiveValidationDiagnostics? diagnostics = null)
-    : IMarketSituationPersistenceDispatcher
+    : IMarketSituationPersistenceDispatcher, IAsyncDisposable
 {
     private const int Capacity = 4;
     private const int WorkerCount = 1;
@@ -27,6 +27,7 @@ public sealed class MarketSituationPersistenceDispatcher(
             SingleWriter = true
         });
     private readonly object _sync = new();
+    private readonly CancellationTokenSource _workerCancellation = new();
     private Task? _workers;
 
     public async Task EnqueueAsync(
@@ -63,7 +64,9 @@ public sealed class MarketSituationPersistenceDispatcher(
             return;
         }
 
-        await workers.WaitAsync(cancellationToken);
+        using var cancellationRegistration = cancellationToken.Register(
+            () => _workerCancellation.Cancel());
+        await workers;
     }
 
     private void StartWorkers()
@@ -84,7 +87,8 @@ public sealed class MarketSituationPersistenceDispatcher(
     {
         try
         {
-            await foreach (var evaluation in _channel.Reader.ReadAllAsync())
+            await foreach (var evaluation in _channel.Reader.ReadAllAsync(
+                               _workerCancellation.Token))
             {
                 var started = timeProvider.GetTimestamp();
                 try
@@ -93,13 +97,18 @@ public sealed class MarketSituationPersistenceDispatcher(
                     var store = scope.ServiceProvider.GetRequiredService<IMarketSituationStore>();
                     var metrics = await store.PersistWithMetricsAsync(
                         evaluation,
-                        CancellationToken.None);
+                        _workerCancellation.Token);
                     if (metrics is not null)
                     {
                         diagnostics?.MarketSituationPersistenceCompleted(
                             metrics,
                             timeProvider.GetElapsedTime(started).TotalMilliseconds);
                     }
+                }
+                catch (OperationCanceledException) when (
+                    _workerCancellation.IsCancellationRequested)
+                {
+                    throw;
                 }
                 catch (Exception exception)
                 {
@@ -113,6 +122,12 @@ public sealed class MarketSituationPersistenceDispatcher(
         }
         catch (ChannelClosedException)
         {
+        }
+        catch (OperationCanceledException) when (_workerCancellation.IsCancellationRequested)
+        {
+            while (_channel.Reader.TryRead(out _))
+            {
+            }
         }
     }
 
@@ -138,5 +153,23 @@ public sealed class MarketSituationPersistenceDispatcher(
             "Background MarketSituation persistence failed for candidate set {CandidateSetId}.",
             evaluation.CandidateSet.CandidateSetId);
         lifetime.StopApplication();
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        Task? workers;
+        lock (_sync)
+        {
+            _channel.Writer.TryComplete();
+            workers = _workers;
+        }
+
+        _workerCancellation.Cancel();
+        if (workers is not null)
+        {
+            await workers;
+        }
+
+        _workerCancellation.Dispose();
     }
 }

@@ -78,6 +78,24 @@ public sealed class MarketReactionTracker(
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(situation);
+        return await ObserveAsync(
+            situation,
+            situation.AsOfUtc,
+            observations,
+            configuration,
+            captureResearchContext,
+            cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<MarketReactionReadModel>> ObserveAsync(
+        MarketSituationAssessment situation,
+        DateTimeOffset observationAsOfUtc,
+        IReadOnlyList<MarketEvent> observations,
+        ScannerConfiguration configuration,
+        Func<MarketReactionAssessment, MarketReactionResearchContext> captureResearchContext,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(situation);
         ArgumentNullException.ThrowIfNull(observations);
         ArgumentNullException.ThrowIfNull(configuration);
         ArgumentNullException.ThrowIfNull(captureResearchContext);
@@ -85,7 +103,7 @@ public sealed class MarketReactionTracker(
         return await ObserveAsync(
             situation.Symbol,
             situation.SessionId,
-            situation.AsOfUtc,
+            observationAsOfUtc,
             situation.SupportInteraction,
             situation.ResistanceInteraction,
             observations,
@@ -102,10 +120,27 @@ public sealed class MarketReactionTracker(
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(situation);
+        return await ObserveAsync(
+            situation,
+            situation.AsOfUtc,
+            observations,
+            configuration,
+            captureResearchContext,
+            cancellationToken);
+    }
+
+    public Task<IReadOnlyList<MarketReactionReadModel>> ObserveAsync(
+        CompactMarketSituationAssessment situation,
+        DateTimeOffset observationAsOfUtc,
+        IReadOnlyList<MarketEvent> observations,
+        ScannerConfiguration configuration,
+        Func<MarketReactionAssessment, MarketReactionResearchContext> captureResearchContext,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(situation);
         ArgumentNullException.ThrowIfNull(observations);
         ArgumentNullException.ThrowIfNull(configuration);
         ArgumentNullException.ThrowIfNull(captureResearchContext);
-
         var support = situation.SupportInteraction?.WithLevel(
             situation.NearestSupportLevel
             ?? throw new InvalidOperationException(
@@ -114,10 +149,10 @@ public sealed class MarketReactionTracker(
             situation.NearestResistanceLevel
             ?? throw new InvalidOperationException(
                 $"Compact MarketSituation assessment '{situation.Id}' has no selected resistance level."));
-        return await ObserveAsync(
+        return ObserveAsync(
             situation.Symbol,
             situation.SessionId,
-            situation.AsOfUtc,
+            observationAsOfUtc,
             support,
             resistance,
             observations,
@@ -129,7 +164,7 @@ public sealed class MarketReactionTracker(
     private async Task<IReadOnlyList<MarketReactionReadModel>> ObserveAsync(
         string symbol,
         string sessionId,
-        DateTimeOffset asOfUtc,
+        DateTimeOffset observationAsOfUtc,
         MarketSituationInteraction? supportInteraction,
         MarketSituationInteraction? resistanceInteraction,
         IReadOnlyList<MarketEvent> observations,
@@ -157,7 +192,9 @@ public sealed class MarketReactionTracker(
             }
 
             var startObservation = observations.OfType<TradeEvent>()
-                .Where(trade => MatchesSituation(interaction, trade))
+                .Where(trade =>
+                    trade.EventTimeUtc <= observationAsOfUtc
+                    && MatchesSituation(interaction, trade))
                 .OrderBy(trade => trade.EventTimeUtc)
                 .ThenBy(trade => trade.Provider, StringComparer.Ordinal)
                 .ThenBy(trade => trade.SequenceId, StringComparer.Ordinal)
@@ -183,7 +220,10 @@ public sealed class MarketReactionTracker(
                      .Where(item => item.Status == MarketReactionEpisodeStatus.Active)
                      .ToArray())
         {
-            var evaluation = evaluator.Evaluate(episode, observations, asOfUtc);
+            var evaluation = evaluator.Evaluate(
+                episode,
+                observations,
+                observationAsOfUtc);
             await PersistAndCaptureAsync(scope, evaluation, captureResearchContext, cancellationToken);
             var index = episodes.FindIndex(item => item.Id == evaluation.Episode.Id);
             episodes[index] = evaluation.Episode;

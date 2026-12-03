@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Net.WebSockets;
 using System.Text;
@@ -579,6 +580,64 @@ public sealed class LiveValidationDiagnosticsTests
     }
 
     [Fact]
+    public async Task Shutdown_waits_for_market_situation_dispatcher_before_reporting_completion()
+    {
+        using var cancellation = new CancellationTokenSource();
+        using var diagnostics = new LiveValidationDiagnostics(TimeProvider.System);
+        var dispatcher = new GatedMarketSituationDispatcher();
+        var run = Pipeline(
+                new PausingSource([CreateTrade("one")]),
+                new RecordingStore(),
+                diagnostics,
+                marketSituationPersistenceDispatcher: dispatcher)
+            .RunAsync(cancellation.Token);
+        await dispatcher.Enqueued.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await cancellation.CancelAsync();
+        await dispatcher.CompletionStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal("InProgress", diagnostics.Snapshot().ShutdownDrainStatus);
+        Assert.False(run.IsCompleted);
+
+        dispatcher.Release.TrySetResult();
+        await run.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal("Completed", diagnostics.Snapshot().ShutdownDrainStatus);
+    }
+
+    [Fact]
+    public async Task Shutdown_uses_one_deadline_for_event_and_market_situation_drains()
+    {
+        using var cancellation = new CancellationTokenSource();
+        using var diagnostics = new LiveValidationDiagnostics(TimeProvider.System);
+        var store = new GatedStore();
+        var dispatcher = new GatedMarketSituationDispatcher();
+        var run = Pipeline(
+                new PausingSource([CreateTrade("one")]),
+                store,
+                diagnostics,
+                livePipelineOptions: new LivePipelineOptions
+                {
+                    GracefulShutdownTimeoutSeconds = 2
+                },
+                marketSituationPersistenceDispatcher: dispatcher)
+            .RunAsync(cancellation.Token);
+        await store.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var stopwatch = Stopwatch.StartNew();
+        await cancellation.CancelAsync();
+        await Task.Delay(TimeSpan.FromMilliseconds(1_200));
+        store.Release.TrySetResult();
+        await dispatcher.CompletionStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        await Assert.ThrowsAsync<TimeoutException>(
+            () => run.WaitAsync(TimeSpan.FromSeconds(5)));
+
+        Assert.True(
+            stopwatch.Elapsed < TimeSpan.FromMilliseconds(2_800),
+            $"The shared drain deadline was exceeded by {stopwatch.Elapsed}.");
+        Assert.Equal("TimedOut", diagnostics.Snapshot().ShutdownDrainStatus);
+    }
+
+    [Fact]
     public async Task Persistence_failure_during_drain_is_surfaced_without_successful_drain()
     {
         using var cancellation = new CancellationTokenSource();
@@ -731,13 +790,40 @@ public sealed class LiveValidationDiagnosticsTests
         IScannerStore store,
         LiveValidationDiagnostics? diagnostics = null,
         TimeProvider? clock = null,
-        LivePipelineOptions? livePipelineOptions = null) =>
+        LivePipelineOptions? livePipelineOptions = null,
+        IMarketSituationPersistenceDispatcher? marketSituationPersistenceDispatcher = null) =>
         new(source, store, new ScannerState(), new ScannerConfiguration(),
             new FeatureCalculator(), new MomentumContinuationDetector(), clock ?? TimeProvider.System,
-            diagnostics: diagnostics, livePipelineOptions: livePipelineOptions);
+            diagnostics: diagnostics,
+            livePipelineOptions: livePipelineOptions,
+            marketSituationPersistenceDispatcher: marketSituationPersistenceDispatcher);
 
     private static TradeEvent CreateTrade(string id) =>
         new("AAPL", "s", Now.AddSeconds(1), Now, "Alpaca", id, 100m, 10);
+
+    private sealed class GatedMarketSituationDispatcher : IMarketSituationPersistenceDispatcher
+    {
+        public TaskCompletionSource Enqueued { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource CompletionStarted { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task EnqueueAsync(
+            MarketSituationEvaluation evaluation,
+            CancellationToken cancellationToken)
+        {
+            Enqueued.TrySetResult();
+            return Task.CompletedTask;
+        }
+
+        public async Task CompleteAsync(CancellationToken cancellationToken)
+        {
+            CompletionStarted.TrySetResult();
+            await Release.Task.WaitAsync(cancellationToken);
+        }
+    }
 
     private sealed class Source(MarketEvent[] events, LiveValidationDiagnostics? diagnostics = null)
         : ILiveMarketDataSource

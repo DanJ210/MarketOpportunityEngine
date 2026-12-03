@@ -624,8 +624,11 @@ public sealed class ScannerPipeline(
         var lastAnalysisAt = new Dictionary<(string Symbol, string SessionId), DateTimeOffset>();
         var lastMarketSituationAt =
             new Dictionary<(string Symbol, string SessionId), DateTimeOffset>();
-        var latestMarketSituationEvaluations =
-            new Dictionary<(string Symbol, string SessionId), MarketSituationEvaluation>();
+        var latestMarketSituationAssessments =
+            new Dictionary<(string Symbol, string SessionId), CompactMarketSituationAssessment>();
+        var activeMarketSituationScopes =
+            new Dictionary<string, (string Symbol, string SessionId)>(
+                StringComparer.OrdinalIgnoreCase);
         var results = new Dictionary<(string Symbol, string SessionId), ScannerAnalysisResult>();
         var warmups = new Dictionary<(string Symbol, string SessionId), Task<PriorSessionWarmupResult>>();
         var warmupCancellations =
@@ -702,26 +705,41 @@ public sealed class ScannerPipeline(
             if (draining)
             {
                 diagnostics?.ShutdownDrainStarted();
+                var drainStarted = timeProvider.GetTimestamp();
                 producerCancellation.Cancel();
-                channel.Writer.TryComplete();
+                var producerAndConsumer = Task.WhenAll(producer, consumer);
                 try
                 {
-                    await consumer.WaitAsync(
-                        _livePipelineOptions.GracefulShutdownTimeout,
+                    await producerAndConsumer.WaitAsync(
+                        RemainingDrainTime(drainStarted),
                         timeProvider);
+                    if (marketSituationPersistenceDispatcher is not null)
+                    {
+                        await AwaitMarketSituationDrainAsync(
+                            RemainingDrainTime(drainStarted));
+                    }
                 }
                 catch (TimeoutException)
                 {
-                    if (consumer.IsCompleted)
-                    {
-                        await consumer;
-                    }
-
-                    diagnostics?.ShutdownDrainTimedOut();
                     producerCancellation.Cancel();
                     consumerCancellation.Cancel();
                     persistenceCancellation.Cancel();
-                    _ = consumer.ContinueWith(
+                    Exception? dispatcherTerminationFailure = null;
+                    if (marketSituationPersistenceDispatcher is not null)
+                    {
+                        try
+                        {
+                            await marketSituationPersistenceDispatcher.CompleteAsync(
+                                persistenceCancellation.Token);
+                        }
+                        catch (Exception exception)
+                        {
+                            dispatcherTerminationFailure = exception;
+                        }
+                    }
+
+                    diagnostics?.ShutdownDrainTimedOut();
+                    _ = producerAndConsumer.ContinueWith(
                         task => _ = task.Exception,
                         CancellationToken.None,
                         TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
@@ -733,7 +751,7 @@ public sealed class ScannerPipeline(
                         timeProvider.GetUtcNow(),
                         latestReceivedTime,
                         message));
-                    throw new TimeoutException(message);
+                    throw new TimeoutException(message, dispatcherTerminationFailure);
                 }
 
                 var diagnosticsDrainCompleted = diagnostics?.ShutdownDrainCompleted() ?? true;
@@ -757,11 +775,10 @@ public sealed class ScannerPipeline(
                 }
             }
 
-            if (marketSituationPersistenceDispatcher is not null)
+            if (!draining && marketSituationPersistenceDispatcher is not null)
             {
-                await marketSituationPersistenceDispatcher
-                    .CompleteAsync(persistenceCancellation.Token)
-                    .WaitAsync(_livePipelineOptions.GracefulShutdownTimeout, timeProvider);
+                await AwaitMarketSituationDrainAsync(
+                    _livePipelineOptions.GracefulShutdownTimeout);
             }
 
             await consumer;
@@ -779,6 +796,7 @@ public sealed class ScannerPipeline(
         {
             producerCancellation.Cancel();
             consumerCancellation.Cancel();
+            persistenceCancellation.Cancel();
             if (shutdownRequested.Task.IsCompleted
                 && exception is not TimeoutException)
             {
@@ -873,6 +891,11 @@ public sealed class ScannerPipeline(
                                 persistenceCancellation.Token);
                         }
 
+                        EvictObsoleteMarketSituationScopes(
+                            key,
+                            activeMarketSituationScopes,
+                            latestMarketSituationAssessments,
+                            lastMarketSituationAt);
                         symbolState = new SymbolEventState(
                             marketEvent.Symbol,
                             marketEvent.SessionId,
@@ -993,7 +1016,8 @@ public sealed class ScannerPipeline(
                 TradePlan tradePlan;
                 PublicationDecision publication;
                 PreTradeReadinessEvaluation? readinessEvaluation;
-                MarketSituationEvaluation marketSituationEvaluation;
+                MarketSituationEvaluation? refreshedMarketSituationEvaluation = null;
+                CompactMarketSituationAssessment marketSituationAssessment;
                 MarketSituationReadModel marketSituation;
                 var previousMarketSituationAt =
                     lastMarketSituationAt.TryGetValue(key, out var refreshedAt)
@@ -1017,23 +1041,28 @@ public sealed class ScannerPipeline(
                             priorContext.Context,
                             snapshot.ReferencePrice);
                     }
-                    latestMarketSituationEvaluations.TryGetValue(key, out var previousMarketSituation);
+                    latestMarketSituationAssessments.TryGetValue(
+                        key,
+                        out var previousMarketSituation);
                     if (refreshMarketSituation || previousMarketSituation is null)
                     {
-                        marketSituationEvaluation = _marketSituationEvaluator.EvaluateWithEvidence(
-                            snapshot,
-                            symbolState.GetEventsAsOf(snapshot.AsOfUtc),
-                            priorContext,
-                            configuration,
-                            now);
+                        refreshedMarketSituationEvaluation =
+                            _marketSituationEvaluator.EvaluateWithEvidence(
+                                snapshot,
+                                symbolState.GetEventsAsOf(snapshot.AsOfUtc),
+                                priorContext,
+                                configuration,
+                                now);
+                        marketSituationAssessment =
+                            refreshedMarketSituationEvaluation.Assessment;
                     }
                     else
                     {
-                        marketSituationEvaluation = previousMarketSituation;
+                        marketSituationAssessment = previousMarketSituation;
                     }
 
                     marketSituation = MarketSituationReadModelFactory.From(
-                        marketSituationEvaluation.Assessment);
+                        marketSituationAssessment);
                     var currentStatus = CreateLiveStatus(null, now, latestReceivedTime, null);
                     publication = _publicationGate.Evaluate(
                         opportunity,
@@ -1078,11 +1107,14 @@ public sealed class ScannerPipeline(
                         && refreshMarketSituation
                         && marketSituationPersistenceDispatcher is null)
                     {
+                        var evaluation = refreshedMarketSituationEvaluation
+                            ?? throw new InvalidOperationException(
+                                "A refreshed MarketSituation evaluation is required for persistence.");
                         var marketSituationPersistenceStart = timeProvider.GetTimestamp();
                         try
                         {
                             var metrics = await marketSituationStore.PersistWithMetricsAsync(
-                                marketSituationEvaluation,
+                                evaluation,
                                 persistenceCancellation.Token);
                             if (metrics is not null)
                             {
@@ -1101,11 +1133,11 @@ public sealed class ScannerPipeline(
                         catch (Exception exception)
                         {
                             diagnostics?.MarketSituationPersistenceFailed(
-                                marketSituationEvaluation.CandidateSet.CandidateSetId,
-                                marketSituationEvaluation.CandidateSet.TotalCandidateCount,
+                                evaluation.CandidateSet.CandidateSetId,
+                                evaluation.CandidateSet.TotalCandidateCount,
                                 Encoding.UTF8.GetByteCount(
                                     JsonSerializer.Serialize(
-                                        marketSituationEvaluation.Assessment,
+                                        evaluation.Assessment,
                                         JsonSerializerOptions.Web)),
                                 timeProvider.GetElapsedTime(
                                         marketSituationPersistenceStart)
@@ -1117,14 +1149,18 @@ public sealed class ScannerPipeline(
                     else if (marketSituationPersistenceDispatcher is not null
                              && refreshMarketSituation)
                     {
+                        var evaluation = refreshedMarketSituationEvaluation
+                            ?? throw new InvalidOperationException(
+                                "A refreshed MarketSituation evaluation is required for persistence.");
                         await marketSituationPersistenceDispatcher.EnqueueAsync(
-                            marketSituationEvaluation,
+                            evaluation,
                             persistenceCancellation.Token);
                     }
                     if (marketReactionTracker is not null)
                     {
                         marketReactions = await marketReactionTracker.ObserveAsync(
-                            marketSituationEvaluation.Assessment,
+                            marketSituationAssessment,
+                            snapshot.AsOfUtc,
                             batch,
                             configuration,
                             assessment => CaptureReactionResearchContext(
@@ -1158,8 +1194,15 @@ public sealed class ScannerPipeline(
                 lastAnalysisAt[key] = now;
                 if (refreshMarketSituation)
                 {
-                    latestMarketSituationEvaluations[key] = marketSituationEvaluation;
-                    lastMarketSituationAt[key] = now;
+                    if (activeMarketSituationScopes.TryGetValue(
+                            key.Symbol,
+                            out var activeScope)
+                        && activeScope == key)
+                    {
+                        latestMarketSituationAssessments[key] =
+                            marketSituationAssessment;
+                        lastMarketSituationAt[key] = now;
+                    }
                 }
                 results[key] = new ScannerAnalysisResult(
                     snapshot,
@@ -1181,6 +1224,40 @@ public sealed class ScannerPipeline(
                         .OrderBy(item => item.Features.SessionId, StringComparer.Ordinal)
                         .ThenBy(item => item.Features.Symbol, StringComparer.Ordinal)
                         .ToArray());
+            }
+        }
+
+        TimeSpan RemainingDrainTime(long drainStarted)
+        {
+            var remaining = _livePipelineOptions.GracefulShutdownTimeout
+                - timeProvider.GetElapsedTime(drainStarted);
+            return remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
+        }
+
+        async Task AwaitMarketSituationDrainAsync(TimeSpan timeout)
+        {
+            var completion = marketSituationPersistenceDispatcher!
+                .CompleteAsync(persistenceCancellation.Token);
+            try
+            {
+                await completion.WaitAsync(timeout, timeProvider);
+            }
+            catch (TimeoutException exception)
+            {
+                persistenceCancellation.Cancel();
+                Exception? terminationFailure = null;
+                try
+                {
+                    await completion;
+                }
+                catch (Exception terminationException)
+                {
+                    terminationFailure = terminationException;
+                }
+
+                throw new TimeoutException(
+                    "Graceful scanner shutdown timed out while draining MarketSituation persistence.",
+                    terminationFailure ?? exception);
             }
         }
 
@@ -1340,6 +1417,42 @@ public sealed class ScannerPipeline(
         {
             writer.TryComplete(failure);
         }
+    }
+
+    private static void EvictObsoleteMarketSituationScopes(
+        (string Symbol, string SessionId) currentScope,
+        Dictionary<string, (string Symbol, string SessionId)> activeScopes,
+        Dictionary<(string Symbol, string SessionId), CompactMarketSituationAssessment> assessments,
+        Dictionary<(string Symbol, string SessionId), DateTimeOffset> refreshedAt)
+    {
+        foreach (var obsolete in assessments.Keys
+                     .Where(scope =>
+                         scope.Symbol.Equals(
+                             currentScope.Symbol,
+                             StringComparison.OrdinalIgnoreCase)
+                         && !scope.SessionId.Equals(
+                             currentScope.SessionId,
+                             StringComparison.Ordinal))
+                     .ToArray())
+        {
+            assessments.Remove(obsolete);
+            refreshedAt.Remove(obsolete);
+        }
+
+        foreach (var obsolete in refreshedAt.Keys
+                     .Where(scope =>
+                         scope.Symbol.Equals(
+                             currentScope.Symbol,
+                             StringComparison.OrdinalIgnoreCase)
+                         && !scope.SessionId.Equals(
+                             currentScope.SessionId,
+                             StringComparison.Ordinal))
+                     .ToArray())
+        {
+            refreshedAt.Remove(obsolete);
+        }
+
+        activeScopes[currentScope.Symbol] = currentScope;
     }
 
     private static void ValidateEvent(MarketEvent marketEvent)
