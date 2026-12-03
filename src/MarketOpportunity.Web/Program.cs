@@ -47,6 +47,8 @@ var priorSessionWarmupOptions = builder.Configuration
     .Get<PriorSessionWarmupOptions>() ?? new PriorSessionWarmupOptions();
 priorSessionWarmupOptions.Validate();
 builder.Services.AddSingleton(priorSessionWarmupOptions);
+builder.Services.AddSingleton(
+    new HistoricalWarmupConcurrencyLimiter(priorSessionWarmupOptions));
 var marketSituationPersistenceOptions =
     MarketSituationPersistenceOptions.FromConfiguration(builder.Configuration);
 builder.Services.AddSingleton(marketSituationPersistenceOptions);
@@ -126,6 +128,7 @@ builder.Services.AddSingleton<FeatureCalculator>();
 builder.Services.AddSingleton<PriorSessionContextBuilder>();
 builder.Services.AddSingleton<PriorSessionHistoricalReconstructor>();
 builder.Services.AddSingleton<MomentumContinuationDetector>();
+builder.Services.AddSingleton<MultiSessionStructuralEvaluator>();
 builder.Services.AddSingleton<MarketReactionEvaluator>();
 builder.Services.AddScoped<IMarketReactionStore, EfMarketReactionStore>();
 builder.Services.AddScoped<MarketReactionTracker>();
@@ -155,7 +158,32 @@ builder.Services.AddScoped<IPriorSessionContextProvider>(serviceProvider =>
         serviceProvider.GetRequiredService<PriorSessionHistoricalReconstructor>(),
         serviceProvider.GetRequiredService<PriorSessionWarmupOptions>(),
         serviceProvider.GetRequiredService<TimeProvider>(),
-        serviceProvider.GetRequiredService<ILogger<PriorSessionContextProvider>>()));
+        serviceProvider.GetRequiredService<ILogger<PriorSessionContextProvider>>(),
+        serviceProvider.GetRequiredService<HistoricalWarmupConcurrencyLimiter>()));
+if (string.Equals(marketDataProvider, "Alpaca", StringComparison.OrdinalIgnoreCase)
+    && !string.IsNullOrWhiteSpace(builder.Configuration["MarketData:Alpaca:ApiKey"])
+    && !string.IsNullOrWhiteSpace(builder.Configuration["MarketData:Alpaca:SecretKey"]))
+{
+    builder.Services.AddScoped(serviceProvider =>
+        new MultiSessionHistoricalReconstructor(
+            serviceProvider.GetRequiredService<IMarketSessionCalendar>(),
+            serviceProvider.GetRequiredService<IHistoricalMarketDataSource>(),
+            serviceProvider.GetRequiredService<PriorSessionHistoricalReconstructor>(),
+            serviceProvider.GetRequiredService<MultiSessionStructuralEvaluator>(),
+            new HistoricalReconstructionRequirements(
+                "Alpaca",
+                "sip",
+                "historical-rest"),
+            serviceProvider.GetRequiredService<ScannerConfiguration>(),
+            timeProvider: serviceProvider.GetRequiredService<TimeProvider>()));
+}
+builder.Services.AddScoped<IMultiSessionStructuralContextProvider>(serviceProvider =>
+    new MultiSessionStructuralContextProvider(
+        serviceProvider.GetRequiredService<IPriorSessionContextProvider>(),
+        serviceProvider.GetService<MultiSessionHistoricalReconstructor>(),
+        serviceProvider.GetRequiredService<ScannerConfiguration>(),
+        serviceProvider.GetRequiredService<HistoricalWarmupConcurrencyLimiter>(),
+        serviceProvider.GetRequiredService<TimeProvider>()));
 builder.Services.AddScoped<ScannerPipeline>();
 builder.Services.AddScoped<IMarketDataSource>(serviceProvider =>
     MarketDataSourceFactory.Create(
@@ -171,6 +199,7 @@ builder.Services.AddScoped<IMarketSituationStore>(serviceProvider =>
     serviceProvider.GetRequiredService<EfMarketSituationStore>());
 builder.Services.AddScoped<IMarketSituationEvidenceStore>(serviceProvider =>
     serviceProvider.GetRequiredService<EfMarketSituationStore>());
+builder.Services.AddScoped<IMultiSessionStructureStore, EfMultiSessionStructureStore>();
 
 var connectionString = builder.Configuration.GetConnectionString("MarketOpportunity")
     ?? throw new InvalidOperationException(

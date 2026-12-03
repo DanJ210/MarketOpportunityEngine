@@ -29,6 +29,8 @@ public sealed class MarketOpportunityDbContext(DbContextOptions<MarketOpportunit
         Set<MarketReactionAssessmentEntity>();
     public DbSet<MarketReactionResearchContextEntity> MarketReactionResearchContexts =>
         Set<MarketReactionResearchContextEntity>();
+    public DbSet<MultiSessionStructuralAssessmentEntity> MultiSessionStructuralAssessments =>
+        Set<MultiSessionStructuralAssessmentEntity>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -233,6 +235,30 @@ public sealed class MarketOpportunityDbContext(DbContextOptions<MarketOpportunit
                 .OnDelete(DeleteBehavior.Restrict);
             entity.HasIndex(item => new { item.Symbol, item.SessionId, item.AsOfUtc });
             entity.HasIndex(item => item.EpisodeId);
+        });
+
+        modelBuilder.Entity<MultiSessionStructuralAssessmentEntity>(entity =>
+        {
+            entity.ToTable("multi_session_structural_assessment");
+            entity.HasKey(item => item.Id);
+            entity.Property(item => item.Symbol).HasMaxLength(32).IsRequired();
+            entity.Property(item => item.CurrentSessionId).HasMaxLength(64).IsRequired();
+            entity.Property(item => item.Status).HasMaxLength(32).IsRequired();
+            entity.Property(item => item.TrendState).HasMaxLength(32).IsRequired();
+            entity.Property(item => item.DefinitionVersion).HasMaxLength(64).IsRequired();
+            entity.Property(item => item.ConfigurationVersion).HasMaxLength(64).IsRequired();
+            entity.Property(item => item.HistoricalProvider).HasMaxLength(64).IsRequired();
+            entity.Property(item => item.HistoricalFeed).HasMaxLength(64).IsRequired();
+            entity.Property(item => item.HistoricalSourceKind).HasMaxLength(128).IsRequired();
+            entity.Property(item => item.CalendarId).HasMaxLength(128);
+            entity.Property(item => item.HistoricalSessionIdsJson).IsRequired();
+            entity.Property(item => item.AssessmentJson).IsRequired();
+            entity.Property(item => item.AssessmentMaterialDigest)
+                .HasColumnType("char(64)")
+                .UseCollation("Latin1_General_100_BIN2")
+                .IsRequired();
+            entity.HasIndex(item => new { item.Symbol, item.CurrentSessionId, item.AsOfUtc });
+            entity.HasIndex(item => item.AssessmentMaterialDigest);
         });
 
         modelBuilder.Entity<MarketSituationCandidateSetEntity>(entity =>
@@ -605,4 +631,29 @@ public sealed class MarketReactionResearchContextEntity
     public string SessionId { get; set; } = "";
     public DateTimeOffset AsOfUtc { get; set; }
     public string ContextJson { get; set; } = "";
+}
+
+/// <summary>Immutable bounded final A.2.6 structural assessment.</summary>
+public sealed class MultiSessionStructuralAssessmentEntity
+{
+    public Guid Id { get; set; }
+    public string Symbol { get; set; } = "";
+    public string CurrentSessionId { get; set; } = "";
+    public DateTimeOffset AsOfUtc { get; set; }
+    public DateTimeOffset? EvidenceKnownAtUtc { get; set; }
+    public string Status { get; set; } = "";
+    public string TrendState { get; set; } = "";
+    public string DefinitionVersion { get; set; } = "";
+    public string ConfigurationVersion { get; set; } = "";
+    public string HistoricalProvider { get; set; } = "";
+    public string HistoricalFeed { get; set; } = "";
+    public string HistoricalSourceKind { get; set; } = "";
+    public string? CalendarId { get; set; }
+    public string HistoricalSessionIdsJson { get; set; } = "";
+    public int SupportZoneCount { get; set; }
+    public int ResistanceZoneCount { get; set; }
+    public int OmittedSupportZoneCount { get; set; }
+    public int OmittedResistanceZoneCount { get; set; }
+    public string AssessmentJson { get; set; } = "";
+    public string AssessmentMaterialDigest { get; set; } = "";
 }

@@ -17,6 +17,8 @@ public sealed class ExplicitSessionMigrationTests
     private const string MarketReactionResearchContextMigrationId = "20261106150000_AddMarketReactionResearchContext";
     private const string NormalizedMarketSituationMigrationId =
         "20261127170000_AddNormalizedMarketSituationPersistence";
+    private const string MultiSessionStructuralMigrationId =
+        "20261203140000_AddMultiSessionStructuralPersistence";
 
     [Fact]
     public async Task Clean_schema_accepts_explicit_session_migration()
@@ -39,6 +41,9 @@ public sealed class ExplicitSessionMigrationTests
                 Assert.Contains(
                     NormalizedMarketSituationMigrationId,
                     await context.Database.GetAppliedMigrationsAsync());
+                Assert.Contains(
+                    MultiSessionStructuralMigrationId,
+                    await context.Database.GetAppliedMigrationsAsync());
                 await context.Database.MigrateAsync();
             }
 
@@ -47,6 +52,9 @@ public sealed class ExplicitSessionMigrationTests
             await RemoveMigrationHistoryEntryAsync(
                 database.ConnectionString,
                 NormalizedMarketSituationMigrationId);
+            await RemoveMigrationHistoryEntryAsync(
+                database.ConnectionString,
+                MultiSessionStructuralMigrationId);
             await using (var context = CreateContext(database.ConnectionString))
             {
                 await context.Database.MigrateAsync();
@@ -54,6 +62,9 @@ public sealed class ExplicitSessionMigrationTests
                 Assert.Contains(MarketReactionResearchContextMigrationId, await context.Database.GetAppliedMigrationsAsync());
                 Assert.Contains(
                     NormalizedMarketSituationMigrationId,
+                    await context.Database.GetAppliedMigrationsAsync());
+                Assert.Contains(
+                    MultiSessionStructuralMigrationId,
                     await context.Database.GetAppliedMigrationsAsync());
             }
 
@@ -63,6 +74,7 @@ public sealed class ExplicitSessionMigrationTests
             await AssertMarketSituationSchemaAsync(database.ConnectionString);
             await AssertMarketReactionSchemaAsync(database.ConnectionString);
             await AssertMarketReactionResearchContextSchemaAsync(database.ConnectionString);
+            await AssertMultiSessionStructuralSchemaAsync(database.ConnectionString);
         }
         finally
         {
@@ -144,6 +156,9 @@ public sealed class ExplicitSessionMigrationTests
                 Assert.Contains(
                     NormalizedMarketSituationMigrationId,
                     await context.Database.GetAppliedMigrationsAsync());
+                Assert.Contains(
+                    MultiSessionStructuralMigrationId,
+                    await context.Database.GetAppliedMigrationsAsync());
 
                 var marketEvent = await context.MarketEvents.AsNoTracking().SingleAsync(item => item.Id == eventId);
                 Assert.Equal("legacy-unknown", marketEvent.SessionId);
@@ -205,6 +220,7 @@ public sealed class ExplicitSessionMigrationTests
             await AssertMarketSituationSchemaAsync(database.ConnectionString);
             await AssertMarketReactionSchemaAsync(database.ConnectionString);
             await AssertMarketReactionResearchContextSchemaAsync(database.ConnectionString);
+            await AssertMultiSessionStructuralSchemaAsync(database.ConnectionString);
         }
         finally
         {
@@ -821,6 +837,48 @@ public sealed class ExplicitSessionMigrationTests
                   AND i.name IN (
                     N'IX_market_reaction_research_context_Symbol_SessionId_AsOfUtc',
                     N'IX_market_reaction_research_context_EpisodeId');
+                """;
+            Assert.Equal(2, Convert.ToInt32(await indexesCommand.ExecuteScalarAsync()));
+        }
+    }
+
+    private static async Task AssertMultiSessionStructuralSchemaAsync(string connectionString)
+    {
+        await using var connection = new SqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using (var columnsCommand = connection.CreateCommand())
+        {
+            columnsCommand.CommandText =
+                """
+                SELECT COUNT(*)
+                FROM sys.columns AS c
+                INNER JOIN sys.tables AS t ON c.object_id = t.object_id
+                WHERE t.schema_id = SCHEMA_ID(N'dbo')
+                  AND t.name = N'multi_session_structural_assessment'
+                  AND c.name IN (
+                    N'Id', N'Symbol', N'CurrentSessionId', N'AsOfUtc',
+                    N'EvidenceKnownAtUtc', N'Status', N'TrendState',
+                    N'DefinitionVersion', N'ConfigurationVersion',
+                    N'HistoricalProvider', N'HistoricalFeed',
+                    N'HistoricalSourceKind', N'CalendarId',
+                    N'HistoricalSessionIdsJson', N'SupportZoneCount',
+                    N'ResistanceZoneCount', N'OmittedSupportZoneCount',
+                    N'OmittedResistanceZoneCount', N'AssessmentJson',
+                    N'AssessmentMaterialDigest');
+                """;
+            Assert.Equal(20, Convert.ToInt32(await columnsCommand.ExecuteScalarAsync()));
+        }
+
+        await using (var indexesCommand = connection.CreateCommand())
+        {
+            indexesCommand.CommandText =
+                """
+                SELECT COUNT(*)
+                FROM sys.indexes
+                WHERE object_id = OBJECT_ID(N'dbo.multi_session_structural_assessment')
+                  AND name IN (
+                    N'IX_multi_session_structural_assessment_Symbol_CurrentSessionId_AsOfUtc',
+                    N'IX_multi_session_structural_assessment_AssessmentMaterialDigest');
                 """;
             Assert.Equal(2, Convert.ToInt32(await indexesCommand.ExecuteScalarAsync()));
         }

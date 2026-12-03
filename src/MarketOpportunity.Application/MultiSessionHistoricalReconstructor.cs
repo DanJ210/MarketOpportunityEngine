@@ -6,6 +6,7 @@ namespace MarketOpportunity.Application;
 
 public enum MultiSessionHistoricalReconstructionStatus
 {
+    Pending,
     Available,
     Insufficient,
     Partial,
@@ -121,6 +122,39 @@ public sealed class MultiSessionHistoricalReconstructor
         string symbol,
         string currentSessionId,
         DateTimeOffset assessmentAsOfUtc,
+        CancellationToken cancellationToken) =>
+        await ReconstructCoreAsync(
+            symbol,
+            currentSessionId,
+            assessmentAsOfUtc,
+            immediatePrior: null,
+            expectedCalendarId: null,
+            cancellationToken);
+
+    public async Task<MultiSessionHistoricalReconstructionResult> ReconstructRemainingAsync(
+        string symbol,
+        string currentSessionId,
+        DateTimeOffset assessmentAsOfUtc,
+        ImmediatePriorStructuralEvidence immediatePrior,
+        CancellationToken cancellationToken,
+        string? expectedCalendarId = null)
+    {
+        ArgumentNullException.ThrowIfNull(immediatePrior);
+        return await ReconstructCoreAsync(
+            symbol,
+            currentSessionId,
+            assessmentAsOfUtc,
+            immediatePrior,
+            expectedCalendarId,
+            cancellationToken);
+    }
+
+    private async Task<MultiSessionHistoricalReconstructionResult> ReconstructCoreAsync(
+        string symbol,
+        string currentSessionId,
+        DateTimeOffset assessmentAsOfUtc,
+        ImmediatePriorStructuralEvidence? immediatePrior,
+        string? expectedCalendarId,
         CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(symbol);
@@ -136,10 +170,19 @@ public sealed class MultiSessionHistoricalReconstructor
 
         try
         {
+            var seedSummary = immediatePrior is null
+                ? null
+                : CreateImmediatePriorSummary(symbol, currentSessionId, immediatePrior);
+            if (immediatePrior is not null && seedSummary is not null)
+            {
+                accounting.AddSharedSession(immediatePrior, seedSummary);
+            }
             var horizon = await ResolveHorizonAsync(
                 symbol,
                 currentSessionId,
                 assessmentAsOfUtc,
+                immediatePrior,
+                expectedCalendarId,
                 linked.Token,
                 accounting);
             calendarId = horizon.CalendarId;
@@ -150,7 +193,11 @@ public sealed class MultiSessionHistoricalReconstructor
                     symbol,
                     currentSessionId,
                     assessmentAsOfUtc,
-                    CreatePendingSummaries(knownSessions.AsEnumerable().Reverse().ToArray()),
+                    CreateKnownSummaries(
+                        symbol,
+                        currentSessionId,
+                        knownSessions.AsEnumerable().Reverse().ToArray(),
+                        immediatePrior),
                     accounting,
                     calendarId,
                     calendarFailure.Status,
@@ -160,8 +207,31 @@ public sealed class MultiSessionHistoricalReconstructor
             var historicalSessions = horizon.SessionsNewestFirst
                 .Reverse()
                 .ToArray();
+            var retrievedSessions = immediatePrior is null
+                ? horizon.SessionsNewestFirst
+                : horizon.SessionsNewestFirst
+                    .Where(item => !item.SessionId.Equals(
+                        immediatePrior.Session.SessionId,
+                        StringComparison.Ordinal))
+                    .ToArray();
             var summaries = CreatePendingSummaries(historicalSessions);
-            foreach (var session in horizon.SessionsNewestFirst)
+            if (seedSummary is not null)
+            {
+                var seedIndex = Array.FindIndex(
+                    historicalSessions,
+                    item => item.SessionId.Equals(
+                        seedSummary.SessionId,
+                        StringComparison.Ordinal));
+                if (seedIndex < 0)
+                {
+                    throw new InvalidOperationException(
+                        "The supplied immediate-prior summary was not present in the resolved horizon.");
+                }
+
+                summaries[seedIndex] = seedSummary;
+            }
+
+            foreach (var session in retrievedSessions)
             {
                 linked.Token.ThrowIfCancellationRequested();
                 var sessionResult = await ReadAndReduceSessionAsync(
@@ -193,6 +263,16 @@ public sealed class MultiSessionHistoricalReconstructor
                 }
             }
 
+            for (var index = 0; index < summaries.Length; index++)
+            {
+                summaries[index] = summaries[index] with
+                {
+                    PreviousSessionId = index == 0
+                        ? null
+                        : summaries[index - 1].SessionId
+                };
+            }
+
             linked.Token.ThrowIfCancellationRequested();
             return CreateResult(
                 symbol,
@@ -214,7 +294,11 @@ public sealed class MultiSessionHistoricalReconstructor
                 ? $"Multi-session historical reconstruction timed out after {_options.TimeoutSeconds} seconds."
                 : "Multi-session historical reconstruction was cancelled.";
             var summaries = knownSessions.Count > 0
-                ? CreatePendingSummaries(knownSessions.AsEnumerable().Reverse().ToArray())
+                ? CreateKnownSummaries(
+                    symbol,
+                    currentSessionId,
+                    knownSessions.AsEnumerable().Reverse().ToArray(),
+                    immediatePrior)
                 : [];
             return CreateResult(
                 symbol,
@@ -232,16 +316,39 @@ public sealed class MultiSessionHistoricalReconstructor
         string symbol,
         string currentSessionId,
         DateTimeOffset assessmentAsOfUtc,
+        ImmediatePriorStructuralEvidence? immediatePrior,
+        string? expectedCalendarId,
         CancellationToken cancellationToken,
         AccountingBuilder accounting)
     {
         var sessionsNewestFirst = new List<MarketSessionDefinition>();
-        var requestedCurrentSessionId = currentSessionId;
-        var currentEventTimeUtc = assessmentAsOfUtc;
-        MarketSessionDefinition? expectedCurrent = null;
+        var requestedCurrentSessionId = immediatePrior?.Session.SessionId ?? currentSessionId;
+        var currentEventTimeUtc = immediatePrior?.Session.CloseAtUtc ?? assessmentAsOfUtc;
+        MarketSessionDefinition? expectedCurrent = immediatePrior?.Session;
         string? resolvedCalendarId = null;
+        if (immediatePrior is not null)
+        {
+            if (!immediatePrior.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase)
+                || !immediatePrior.CurrentSessionId.Equals(
+                    currentSessionId,
+                    StringComparison.Ordinal)
+                || immediatePrior.Session.OpenAtUtc >= immediatePrior.Session.CloseAtUtc
+                || immediatePrior.Session.CloseAtUtc > assessmentAsOfUtc)
+            {
+                return new CalendarHorizonResult(
+                    sessionsNewestFirst,
+                    null,
+                    new ReconstructionFailure(
+                        MultiSessionHistoricalReconstructionStatus.Invalid,
+                        "The shared immediate-prior evidence has invalid scope or event-time boundaries."));
+            }
 
-        for (var index = 0; index < _configuration.MultiSessionStructure.HistoricalSessionCount; index++)
+            sessionsNewestFirst.Add(immediatePrior.Session);
+        }
+
+        var remainingSessionCount = _configuration.MultiSessionStructure.HistoricalSessionCount
+            - sessionsNewestFirst.Count;
+        for (var index = 0; index < remainingSessionCount; index++)
         {
             cancellationToken.ThrowIfCancellationRequested();
             accounting.CalendarRequests++;
@@ -288,6 +395,19 @@ public sealed class MultiSessionHistoricalReconstructor
                         resolution.Message ?? "The required preceding regular session could not be resolved."));
             }
 
+            if (!string.IsNullOrWhiteSpace(expectedCalendarId)
+                && !expectedCalendarId.Equals(
+                    resolution.CalendarId,
+                    StringComparison.Ordinal))
+            {
+                return new CalendarHorizonResult(
+                    sessionsNewestFirst,
+                    resolution.CalendarId,
+                    new ReconstructionFailure(
+                        MultiSessionHistoricalReconstructionStatus.Invalid,
+                        "The remaining historical horizon uses a calendar incompatible with shared D-1 evidence."));
+            }
+
             if (string.IsNullOrWhiteSpace(resolution.CalendarId)
                 || (resolvedCalendarId is not null
                     && !resolvedCalendarId.Equals(resolution.CalendarId, StringComparison.Ordinal))
@@ -314,6 +434,57 @@ public sealed class MultiSessionHistoricalReconstructor
         }
 
         return new CalendarHorizonResult(sessionsNewestFirst, resolvedCalendarId, null);
+    }
+
+    private static StructuralSessionSummary CreateImmediatePriorSummary(
+        string symbol,
+        string currentSessionId,
+        ImmediatePriorStructuralEvidence evidence)
+    {
+        if (!evidence.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase)
+            || !evidence.CurrentSessionId.Equals(currentSessionId, StringComparison.Ordinal))
+        {
+            throw new ArgumentException(
+                "Immediate-prior structural evidence must match the requested current scope.",
+                nameof(evidence));
+        }
+
+        return evidence.ToSummary(symbol, previousSessionId: null);
+    }
+
+    private StructuralSessionSummary[] CreateKnownSummaries(
+        string symbol,
+        string currentSessionId,
+        IReadOnlyList<MarketSessionDefinition> sessionsChronological,
+        ImmediatePriorStructuralEvidence? immediatePrior)
+    {
+        var summaries = CreatePendingSummaries(sessionsChronological);
+        if (immediatePrior is not null)
+        {
+            var index = Array.FindIndex(
+                summaries,
+                item => item.SessionId.Equals(
+                    immediatePrior.Session.SessionId,
+                    StringComparison.Ordinal));
+            if (index >= 0)
+            {
+                summaries[index] = CreateImmediatePriorSummary(
+                    symbol,
+                    currentSessionId,
+                    immediatePrior);
+                for (var current = 0; current < summaries.Length; current++)
+                {
+                    summaries[current] = summaries[current] with
+                    {
+                        PreviousSessionId = current == 0
+                            ? null
+                            : summaries[current - 1].SessionId
+                    };
+                }
+            }
+        }
+
+        return summaries;
     }
 
     private async Task<SessionReductionResult> ReadAndReduceSessionAsync(
@@ -853,6 +1024,22 @@ public sealed class MultiSessionHistoricalReconstructor
                 0,
                 historicalData.Provenance?.DuplicateRecordsIgnored ?? 0);
             _normalizedRecordsPerSession.Add(historicalData.Events?.Count ?? 0);
+        }
+
+        public void AddSharedSession(
+            ImmediatePriorStructuralEvidence evidence,
+            StructuralSessionSummary summary)
+        {
+            PagesRetrieved += Math.Max(0, evidence.PagesRetrieved);
+            NormalizedRecordsRetrieved += Math.Max(0, evidence.NormalizedRecordsProcessed);
+            DuplicateRecordsIgnored += Math.Max(0, evidence.DuplicateRecordsIgnored);
+            _normalizedRecordsPerSession.Add(
+                Math.Max(0, evidence.NormalizedRecordsProcessed));
+            RawSessionsReleased++;
+            if (summary.CompactPivots is not null)
+            {
+                AddCompactPivots(summary.CompactPivots);
+            }
         }
 
         public void AddCompactPivots(CompactStructuralPivotSet pivots)

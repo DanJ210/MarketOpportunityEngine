@@ -1,3 +1,5 @@
+using System.Text;
+using System.Text.Json;
 using System.Diagnostics.Metrics;
 using System.Runtime.CompilerServices;
 using MarketOpportunity.Domain;
@@ -83,6 +85,25 @@ public sealed record PriorSessionWarmupDiagnosticSummary(
     int MaximumPagesRetrieved,
     int MaximumDuplicateRecordsIgnored);
 
+public sealed record MultiSessionStructuralDiagnosticSummary(
+    long StartedCount,
+    long CompletedCount,
+    long AvailableCount,
+    long FailedCount,
+    long CancelledCount,
+    double MaximumElapsedMs,
+    int MaximumChannelDepthDuringWarmup,
+    DateTimeOffset? LatestPriorSessionReadyAtUtc,
+    DateTimeOffset? LatestStructuralAvailableAtUtc,
+    int MaximumSessionsRequested,
+    int MaximumSessionsReconstructed,
+    long TotalHistoricalRecordsProcessed,
+    int MaximumPivotsPerSession,
+    long MaximumCompactSessionSummaryBytes,
+    int PeakRawSessionsRetained,
+    int MaximumFinalAssessmentBytes,
+    int MaximumFinalZones);
+
 public enum ShutdownTrigger
 {
     Unknown,
@@ -150,7 +171,8 @@ public sealed record LiveValidationSnapshot(
     double CurrentOldestQueuedEventAgeMs,
     string ProviderConnectionState,
     MarketSituationPersistenceDiagnosticSummary MarketSituationPersistence,
-    PriorSessionWarmupDiagnosticSummary PriorSessionWarmup);
+    PriorSessionWarmupDiagnosticSummary PriorSessionWarmup,
+    MultiSessionStructuralDiagnosticSummary MultiSessionStructure);
 
 // Sidecar state deliberately never participates in MarketEvent equality, serialization, or identity.
 public sealed class LiveValidationDiagnostics : IDisposable
@@ -208,6 +230,24 @@ public sealed class LiveValidationDiagnostics : IDisposable
     private long _warmupsProviderFailure;
     private int _maximumWarmupPages;
     private int _maximumWarmupDuplicates;
+    private long _multiSessionStructuralStarted;
+    private long _multiSessionStructuralCompleted;
+    private long _multiSessionStructuralAvailable;
+    private long _multiSessionStructuralFailed;
+    private long _multiSessionStructuralCancelled;
+    private double _maximumMultiSessionStructuralElapsedMs;
+    private int _activeMultiSessionStructuralWarmups;
+    private int _maximumChannelDepthDuringMultiSessionWarmup;
+    private DateTimeOffset? _latestPriorSessionReadyAtUtc;
+    private DateTimeOffset? _latestStructuralAvailableAtUtc;
+    private int _maximumMultiSessionSessionsRequested;
+    private int _maximumMultiSessionSessionsReconstructed;
+    private long _totalMultiSessionHistoricalRecordsProcessed;
+    private int _maximumPivotsPerSession;
+    private long _maximumCompactSessionSummaryBytes;
+    private int _peakMultiSessionRawSessionsRetained;
+    private int _maximumFinalMultiSessionAssessmentBytes;
+    private int _maximumFinalMultiSessionZones;
     private string _shutdownDrainStatus = "NotStarted";
     private const int MaximumShutdownEvents = 16;
     private readonly List<ShutdownTriggerEvent> _shutdownEvents = [];
@@ -610,6 +650,87 @@ public sealed class LiveValidationDiagnostics : IDisposable
                 Math.Max(_maximumWarmupPages, outcome.PagesRetrieved ?? 0);
             _maximumWarmupDuplicates =
                 Math.Max(_maximumWarmupDuplicates, outcome.DuplicateRecordsIgnored ?? 0);
+            _latestPriorSessionReadyAtUtc = _clock.GetUtcNow();
+        }
+    }
+
+    public void MultiSessionStructuralWarmupStarted(
+        MultiSessionStructuralWarmupOutcome outcome)
+    {
+        ArgumentNullException.ThrowIfNull(outcome);
+        lock (_sync)
+        {
+            _multiSessionStructuralStarted++;
+            _activeMultiSessionStructuralWarmups++;
+            _maximumChannelDepthDuringMultiSessionWarmup =
+                Math.Max(_maximumChannelDepthDuringMultiSessionWarmup, _depth);
+        }
+    }
+
+    public void MultiSessionStructuralWarmupCompleted(
+        MultiSessionStructuralWarmupResult result)
+    {
+        ArgumentNullException.ThrowIfNull(result);
+        var outcome = result.Outcome;
+        var accounting = outcome.Accounting;
+        var assessmentBytes = result.Assessment is null
+            ? 0
+            : Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(
+                result.Assessment,
+                JsonSerializerOptions.Web));
+        lock (_sync)
+        {
+            _multiSessionStructuralCompleted++;
+            _activeMultiSessionStructuralWarmups =
+                Math.Max(0, _activeMultiSessionStructuralWarmups - 1);
+            if (outcome.Status == MultiSessionHistoricalReconstructionStatus.Available)
+            {
+                _multiSessionStructuralAvailable++;
+                _latestStructuralAvailableAtUtc = _clock.GetUtcNow();
+            }
+            else
+            {
+                _multiSessionStructuralFailed++;
+            }
+
+            if (outcome.Status == MultiSessionHistoricalReconstructionStatus.Cancelled)
+            {
+                _multiSessionStructuralCancelled++;
+            }
+
+            _maximumMultiSessionStructuralElapsedMs = Math.Max(
+                _maximumMultiSessionStructuralElapsedMs,
+                (outcome.CompletedAtUtc - outcome.StartedAtUtc).TotalMilliseconds);
+            _maximumMultiSessionSessionsRequested =
+                Math.Max(_maximumMultiSessionSessionsRequested, outcome.HistoricalSessionIds.Count);
+            if (accounting is not null)
+            {
+                _maximumMultiSessionSessionsReconstructed = Math.Max(
+                    _maximumMultiSessionSessionsReconstructed,
+                    accounting.PivotsProducedPerSession.Count);
+                _totalMultiSessionHistoricalRecordsProcessed +=
+                    accounting.NormalizedRecordsRetrieved;
+                _maximumPivotsPerSession =
+                    Math.Max(
+                        _maximumPivotsPerSession,
+                        accounting.PivotsProducedPerSession.DefaultIfEmpty().Max());
+                _maximumCompactSessionSummaryBytes = Math.Max(
+                    _maximumCompactSessionSummaryBytes,
+                    accounting.CompactPivotBytesPerSession.DefaultIfEmpty().Max());
+                _peakMultiSessionRawSessionsRetained = Math.Max(
+                    _peakMultiSessionRawSessionsRetained,
+                    accounting.PeakRawSessionsRetained);
+            }
+
+            _maximumFinalMultiSessionAssessmentBytes =
+                Math.Max(_maximumFinalMultiSessionAssessmentBytes, assessmentBytes);
+            if (result.Assessment is not null)
+            {
+                _maximumFinalMultiSessionZones = Math.Max(
+                    _maximumFinalMultiSessionZones,
+                    result.Assessment.SupportZones.Count
+                    + result.Assessment.ResistanceZones.Count);
+            }
         }
     }
 
@@ -793,7 +914,25 @@ public sealed class LiveValidationDiagnostics : IDisposable
                     _warmupsTimedOut,
                     _warmupsProviderFailure,
                     _maximumWarmupPages,
-                    _maximumWarmupDuplicates));
+                    _maximumWarmupDuplicates),
+                new MultiSessionStructuralDiagnosticSummary(
+                    _multiSessionStructuralStarted,
+                    _multiSessionStructuralCompleted,
+                    _multiSessionStructuralAvailable,
+                    _multiSessionStructuralFailed,
+                    _multiSessionStructuralCancelled,
+                    _maximumMultiSessionStructuralElapsedMs,
+                    _maximumChannelDepthDuringMultiSessionWarmup,
+                    _latestPriorSessionReadyAtUtc,
+                    _latestStructuralAvailableAtUtc,
+                    _maximumMultiSessionSessionsRequested,
+                    _maximumMultiSessionSessionsReconstructed,
+                    _totalMultiSessionHistoricalRecordsProcessed,
+                    _maximumPivotsPerSession,
+                    _maximumCompactSessionSummaryBytes,
+                    _peakMultiSessionRawSessionsRetained,
+                    _maximumFinalMultiSessionAssessmentBytes,
+                    _maximumFinalMultiSessionZones));
         }
     }
 
@@ -801,6 +940,12 @@ public sealed class LiveValidationDiagnostics : IDisposable
     {
         _depth = depth;
         _maxDepth = Math.Max(_maxDepth, depth);
+        if (_activeMultiSessionStructuralWarmups > 0)
+        {
+            _maximumChannelDepthDuringMultiSessionWarmup = Math.Max(
+                _maximumChannelDepthDuringMultiSessionWarmup,
+                depth);
+        }
         if (_channelCapacity > 0 && depth >= _channelCapacity)
         {
             var newlyReached = !_channelCapacityReached;

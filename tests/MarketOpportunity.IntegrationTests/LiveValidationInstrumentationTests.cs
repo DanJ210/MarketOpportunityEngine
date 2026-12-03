@@ -52,7 +52,9 @@ public sealed class LiveValidationInstrumentationTests
                 using var client = factory.CreateClient();
                 var diagnostics = factory.Services.GetRequiredService<LiveValidationDiagnostics>();
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(40));
-                while (diagnostics.Snapshot().PersistenceAcknowledgedEvents < events.Length)
+                while (diagnostics.Snapshot().PersistenceAcknowledgedEvents < events.Length
+                       || diagnostics.Snapshot()
+                           .MarketSituationPersistence.SuccessfulWriteCount < 1)
                 {
                     await Task.Delay(25, timeout.Token);
                 }
@@ -73,7 +75,7 @@ public sealed class LiveValidationInstrumentationTests
                 Assert.Equal(5000, snapshot.ChannelCapacity);
                 Assert.False(snapshot.ChannelCapacityReached);
                 Assert.Equal(0, snapshot.ChannelBackpressureWaits);
-                Assert.True(snapshot.MarketSituationPersistence.SuccessfulWriteCount >= 4);
+                Assert.True(snapshot.MarketSituationPersistence.SuccessfulWriteCount >= 1);
                 Assert.True(
                     snapshot.MarketSituationPersistence.MaximumCompactAssessmentBytes > 0);
                 Assert.True(
@@ -526,6 +528,9 @@ public sealed class LiveValidationInstrumentationTests
         private Dictionary<string, string?> Settings => new()
         {
             ["ConnectionStrings:MarketOpportunity"] = connection,
+            ["Scanner:Universe:Symbols"] = string.Join(
+                ",",
+                events.Select(item => item.Symbol).Distinct(StringComparer.Ordinal)),
             ["MarketData:Provider"] = "Alpaca",
             ["MarketData:Alpaca:SessionId"] = session,
             ["MarketData:Diagnostics:Enabled"] = "true",

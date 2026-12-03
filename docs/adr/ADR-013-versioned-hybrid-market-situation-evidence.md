@@ -36,7 +36,7 @@ The analytical result was valid before persistence failed. A persistence failure
 - Queue capacity remains 5,000, full mode remains `Wait`, and no events are dropped or analytically rebated. Oldest-age instrumentation is an operational enqueue-attempt age, so it includes a single blocked writer when capacity is reached; it is not market event time.
 - Validation-launcher success requires matching child exit code, terminal outcome, shutdown trigger, configured/observed duration gate, diagnostics validity, artifact integrity, and validation-success markers. Missing, malformed, incomplete, terminal-failure, or contradictory evidence fails conservatively, including exit 0 plus ApplicationFailure. Process exit alone is insufficient.
 - The analytical definition remains `market-situation-v1`; `market-reaction-v1` remains unchanged and can project domain-equivalent pinned level/zone evidence. No scanner configuration version bump is required.
-- Raw historical trades remain unpersisted. The corrective checkpoint is complete; A.2.6 remains paused at its completed offline Batches 1-2 and requires separate authorization before production Batch 3. `multi-session-structure-v1` is unchanged.
+- Raw historical trades remain unpersisted. The corrective checkpoint is complete; A.2.6 Batch 3 is separately complete with its own bounded immutable assessment table and remains non-integrated with MarketSituation. `multi-session-structure-v1` and this ADR's candidate-evidence architecture are unchanged.
 
 ## Consequences
 

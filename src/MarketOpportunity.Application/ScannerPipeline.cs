@@ -154,10 +154,13 @@ public sealed record PriorSessionContextReadModel(
 public sealed record ScannerReadModel(
     ScannerStatus Status,
     IReadOnlyList<ScannerAnalysisResult> Results,
-    IReadOnlyList<PriorSessionWarmupOutcome>? PriorSessionWarmups = null)
+    IReadOnlyList<PriorSessionWarmupOutcome>? PriorSessionWarmups = null,
+    IReadOnlyList<MultiSessionStructuralWarmupResult>? MultiSessionStructures = null)
 {
     public IReadOnlyList<PriorSessionWarmupOutcome> Warmups =>
         PriorSessionWarmups ?? [];
+    public IReadOnlyList<MultiSessionStructuralWarmupResult> StructuralContexts =>
+        MultiSessionStructures ?? [];
 }
 
 public interface IOpportunityPublicationGate
@@ -245,6 +248,8 @@ public sealed class ScannerState(
     private IReadOnlyList<ScannerAnalysisResult> _results = [];
     private readonly Dictionary<string, PriorSessionWarmupOutcome> _warmups = new(
         StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, MultiSessionStructuralWarmupResult> _multiSessionStructures =
+        new(StringComparer.OrdinalIgnoreCase);
     private ScannerStatus _status = new(
         MarketDataHealthStatus.Connecting,
         "Unknown",
@@ -259,9 +264,15 @@ public sealed class ScannerState(
     {
         lock (_sync)
         {
-            return new ScannerReadModel(_status, _results, _warmups.Values
-                .OrderBy(item => item.Scope.Symbol, StringComparer.Ordinal)
-                .ToArray());
+            return new ScannerReadModel(
+                _status,
+                _results,
+                _warmups.Values
+                    .OrderBy(item => item.Scope.Symbol, StringComparer.Ordinal)
+                    .ToArray(),
+                _multiSessionStructures.Values
+                    .OrderBy(item => item.Outcome.Scope.Symbol, StringComparer.Ordinal)
+                    .ToArray());
         }
     }
 
@@ -333,6 +344,46 @@ public sealed class ScannerState(
         Changed?.Invoke();
     }
 
+    public void BeginMultiSessionStructuralWarmup(MultiSessionStructuralWarmupOutcome outcome)
+    {
+        ArgumentNullException.ThrowIfNull(outcome);
+        if (outcome.Status != MultiSessionHistoricalReconstructionStatus.Pending)
+        {
+            throw new ArgumentException(
+                "Only a pending A.2.6 warm-up can activate a symbol/session scope.",
+                nameof(outcome));
+        }
+
+        lock (_sync)
+        {
+            _multiSessionStructures[outcome.Scope.Symbol] =
+                new MultiSessionStructuralWarmupResult(null, outcome);
+        }
+
+        Changed?.Invoke();
+    }
+
+    public void CompleteMultiSessionStructuralWarmup(MultiSessionStructuralWarmupResult result)
+    {
+        ArgumentNullException.ThrowIfNull(result);
+        lock (_sync)
+        {
+            if (_multiSessionStructures.TryGetValue(
+                    result.Outcome.Scope.Symbol,
+                    out var active)
+                && !active.Outcome.Scope.CurrentSessionId.Equals(
+                    result.Outcome.Scope.CurrentSessionId,
+                    StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            _multiSessionStructures[result.Outcome.Scope.Symbol] = result;
+        }
+
+        Changed?.Invoke();
+    }
+
     private IReadOnlyList<ScannerAnalysisResult> ApplyPublication(
         ScannerStatus status,
         IReadOnlyList<ScannerAnalysisResult> results,
@@ -386,7 +437,9 @@ public sealed class ScannerPipeline(
     IPreTradeReadinessStore? readinessStore = null,
     IMarketSituationStore? marketSituationStore = null,
     MarketReactionTracker? marketReactionTracker = null,
-    IMarketSituationPersistenceDispatcher? marketSituationPersistenceDispatcher = null)
+    IMarketSituationPersistenceDispatcher? marketSituationPersistenceDispatcher = null,
+    IMultiSessionStructuralContextProvider? multiSessionContextProvider = null,
+    IMultiSessionStructureStore? multiSessionStructureStore = null)
 {
     private static readonly TimeSpan LiveAnalysisInterval = TimeSpan.FromSeconds(5);
     private const int LiveChannelCapacity = 5_000;
@@ -633,6 +686,12 @@ public sealed class ScannerPipeline(
         var warmups = new Dictionary<(string Symbol, string SessionId), Task<PriorSessionWarmupResult>>();
         var warmupCancellations =
             new Dictionary<(string Symbol, string SessionId), CancellationTokenSource>();
+        var multiSessionWarmups =
+            new Dictionary<(string Symbol, string SessionId), Task<MultiSessionStructuralWarmupResult>>();
+        var multiSessionWarmupCancellations =
+            new Dictionary<(string Symbol, string SessionId), CancellationTokenSource>();
+        var completedMultiSessionWarmups =
+            new HashSet<(string Symbol, string SessionId)>();
         await ReconcileReadinessAsync(timeProvider.GetUtcNow(), results, cancellationToken);
         var eventCount = 0;
         long producedEvents = 0;
@@ -832,6 +891,11 @@ public sealed class ScannerPipeline(
                 warmupCancellation.Cancel();
                 warmupCancellation.Dispose();
             }
+            foreach (var warmupCancellation in multiSessionWarmupCancellations.Values)
+            {
+                warmupCancellation.Cancel();
+                warmupCancellation.Dispose();
+            }
         }
 
         async Task ConsumeChannelAsync()
@@ -934,6 +998,40 @@ public sealed class ScannerPipeline(
                                     source.Capabilities,
                                     scopeCancellation.Token));
                         }
+                        if (multiSessionContextProvider is not null)
+                        {
+                            foreach (var obsolete in multiSessionWarmupCancellations
+                                         .Where(item => item.Key.Symbol.Equals(
+                                             key.Symbol, StringComparison.OrdinalIgnoreCase)
+                                             && !item.Key.SessionId.Equals(
+                                                 key.SessionId, StringComparison.Ordinal))
+                                         .ToArray())
+                            {
+                                obsolete.Value.Cancel();
+                                obsolete.Value.Dispose();
+                                multiSessionWarmupCancellations.Remove(obsolete.Key);
+                            }
+
+                            var scopeCancellation =
+                                CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                            multiSessionWarmupCancellations.Add(key, scopeCancellation);
+                            var pending = MultiSessionStructuralContextProvider.Pending(
+                                key.Symbol,
+                                key.SessionId,
+                                source.Capabilities,
+                                configuration,
+                                timeProvider.GetUtcNow());
+                            state.BeginMultiSessionStructuralWarmup(pending);
+                            diagnostics?.MultiSessionStructuralWarmupStarted(pending);
+                            multiSessionWarmups.Add(
+                                key,
+                                multiSessionContextProvider.WarmupAsync(
+                                    key.Symbol,
+                                    key.SessionId,
+                                    marketEvent.EventTimeUtc,
+                                    source.Capabilities,
+                                    scopeCancellation.Token));
+                        }
                     }
 
                     if (!symbolState.Add(marketEvent))
@@ -977,6 +1075,7 @@ public sealed class ScannerPipeline(
         {
             var now = timeProvider.GetUtcNow();
             await ReconcileReadinessAsync(now, results, persistenceCancellation.Token);
+            await ProcessCompletedMultiSessionWarmupsAsync();
             foreach (var (key, symbolState) in states)
             {
                 var pending = pendingEvents[key];
@@ -1216,6 +1315,7 @@ public sealed class ScannerPipeline(
                     warmupOutcome);
             }
 
+            await ProcessCompletedMultiSessionWarmupsAsync();
             lock (statusSync)
             {
                 state.SetResults(
@@ -1224,6 +1324,46 @@ public sealed class ScannerPipeline(
                         .OrderBy(item => item.Features.SessionId, StringComparer.Ordinal)
                         .ThenBy(item => item.Features.Symbol, StringComparer.Ordinal)
                         .ToArray());
+            }
+        }
+
+        async Task ProcessCompletedMultiSessionWarmupsAsync()
+        {
+            foreach (var entry in multiSessionWarmups.ToArray())
+            {
+                if (!entry.Value.IsCompleted
+                    || !completedMultiSessionWarmups.Add(entry.Key))
+                {
+                    continue;
+                }
+
+                var result = await entry.Value;
+                state.CompleteMultiSessionStructuralWarmup(result);
+                diagnostics?.MultiSessionStructuralWarmupCompleted(result);
+                if (result.Assessment is null || multiSessionStructureStore is null)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    await multiSessionStructureStore.PersistAsync(
+                        result,
+                        persistenceCancellation.Token);
+                }
+                catch (OperationCanceledException) when (
+                    persistenceCancellation.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception exception)
+                {
+                    Interlocked.Increment(ref persistenceFailures);
+                    diagnostics?.PersistenceFailed(0);
+                    throw new ScannerPersistenceException(
+                        "Multi-session structural persistence failed for a completed assessment.",
+                        exception);
+                }
             }
         }
 

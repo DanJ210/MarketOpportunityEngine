@@ -579,6 +579,71 @@ public sealed class ScannerPipelineTests
     }
 
     [Fact]
+    public async Task Multi_session_warmup_does_not_delay_existing_analysis_and_publishes_when_complete()
+    {
+        var events = CreateSession(
+            "MOE",
+            "structural-session",
+            DateTimeOffset.UtcNow,
+            100m);
+        var prior = new ControlledWarmupProvider((symbol, sessionId, _, _) =>
+            Task.FromResult(UnavailableWarmup(symbol, sessionId)));
+        var structuralRelease =
+            new TaskCompletionSource<MultiSessionStructuralWarmupResult>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+        var structural = new ControlledMultiSessionProvider(
+            (_, _, _, _) => structuralRelease.Task);
+        var structuralStore = new RecordingMultiSessionStructureStore();
+        var state = new ScannerState();
+        using var cancellation = new CancellationTokenSource();
+        var pipeline = new ScannerPipeline(
+            new PausingLiveSource(events),
+            new RecordingStore(),
+            state,
+            new ScannerConfiguration(),
+            new FeatureCalculator(),
+            new MomentumContinuationDetector(),
+            TimeProvider.System,
+            priorSessionContextProvider: prior,
+            multiSessionContextProvider: structural,
+            multiSessionStructureStore: structuralStore);
+
+        var run = pipeline.RunAsync(cancellation.Token);
+        try
+        {
+            await prior.WaitForCallsAsync(1);
+            await structural.WaitForCallsAsync(1);
+            await WaitUntilAsync(() => state.Read().Results.Count == 1);
+            Assert.Equal(
+                MultiSessionHistoricalReconstructionStatus.Pending,
+                Assert.Single(state.Read().StructuralContexts).Outcome.Status);
+            Assert.Empty(structuralStore.Results);
+
+            structuralRelease.SetResult(
+                AvailableStructuralResult(
+                    "MOE",
+                    "structural-session",
+                    events.Max(item => item.EventTimeUtc)));
+            await WaitUntilAsync(() => structuralStore.Results.Count == 1);
+
+            Assert.Single(state.Read().Results);
+            var current = Assert.Single(state.Read().StructuralContexts);
+            Assert.Equal(
+                MultiSessionHistoricalReconstructionStatus.Available,
+                current.Outcome.Status);
+            Assert.NotNull(current.Assessment);
+            Assert.Equal(
+                current.Assessment.Id,
+                structuralStore.Results.Single().Assessment!.Id);
+        }
+        finally
+        {
+            await cancellation.CancelAsync();
+            await run.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+    }
+
+    [Fact]
     public async Task Late_obsolete_session_warmup_does_not_replace_current_session_scope()
     {
         var now = DateTimeOffset.UtcNow;
@@ -632,6 +697,43 @@ public sealed class ScannerPipelineTests
             await cancellation.CancelAsync();
             await run.WaitAsync(TimeSpan.FromSeconds(5));
         }
+    }
+
+    [Fact]
+    public void Late_obsolete_multi_session_result_cannot_replace_current_projection()
+    {
+        var state = new ScannerState();
+        var capabilities = new MarketDataCapabilities(
+            "Alpaca", "iex", MarketDataCoverage.Limited, true, true, true);
+        var configuration = new ScannerConfiguration();
+        var oldPending = MultiSessionStructuralContextProvider.Pending(
+            "AAPL",
+            "session-old",
+            capabilities,
+            configuration,
+            DateTimeOffset.UtcNow.AddSeconds(-1));
+        var currentPending = MultiSessionStructuralContextProvider.Pending(
+            "AAPL",
+            "session-current",
+            capabilities,
+            configuration,
+            DateTimeOffset.UtcNow);
+        state.BeginMultiSessionStructuralWarmup(oldPending);
+        state.BeginMultiSessionStructuralWarmup(currentPending);
+
+        state.CompleteMultiSessionStructuralWarmup(
+            new MultiSessionStructuralWarmupResult(
+                null,
+                oldPending with
+                {
+                    Status = MultiSessionHistoricalReconstructionStatus.Cancelled,
+                    Reason = "Superseded."
+                }));
+
+        Assert.Equal(
+            "session-current",
+            Assert.Single(state.Read().StructuralContexts)
+                .Outcome.Scope.CurrentSessionId);
     }
 
     private static ScannerPipeline CreatePipeline(
@@ -738,6 +840,61 @@ public sealed class ScannerPipelineTests
                 priorStart,
                 priorEnd,
                 ContextCompleteness: context.Completeness));
+    }
+
+    private static MultiSessionStructuralWarmupResult AvailableStructuralResult(
+        string symbol,
+        string sessionId,
+        DateTimeOffset asOfUtc)
+    {
+        var startedAt = DateTimeOffset.UtcNow.AddSeconds(-1);
+        var historicalSessionIds = new[] { "D3", "D2", "D1" };
+        var completeness = new MultiSessionStructuralCompleteness(
+            StructuralAssessmentCompleteness.Available,
+            true,
+            true,
+            historicalSessionIds,
+            "Complete synthetic structural horizon.");
+        var trend = new MultiSessionStructuralTrend(
+            MultiSessionStructuralTrendState.Range,
+            [],
+            asOfUtc.AddDays(-1));
+        var assessment = new MultiSessionStructuralAssessment(
+            Guid.NewGuid(),
+            symbol,
+            sessionId,
+            "D1",
+            asOfUtc,
+            asOfUtc.AddDays(-1),
+            MultiSessionStructuralEvaluator.DefinitionVersion,
+            "scanner-config-v20",
+            historicalSessionIds,
+            completeness,
+            trend,
+            [],
+            [],
+            0,
+            0);
+        return new MultiSessionStructuralWarmupResult(
+            assessment,
+            new MultiSessionStructuralWarmupOutcome(
+                new MultiSessionStructuralWarmupScope(
+                    symbol,
+                    sessionId,
+                    "Alpaca",
+                    "iex",
+                    "Alpaca",
+                    "sip",
+                    "historical-rest",
+                    MultiSessionStructuralEvaluator.DefinitionVersion,
+                    "scanner-config-v20"),
+                MultiSessionHistoricalReconstructionStatus.Available,
+                "Complete synthetic structural horizon.",
+                "test-calendar",
+                historicalSessionIds,
+                null,
+                startedAt,
+                DateTimeOffset.UtcNow));
     }
 
     private static void AssertAnalysis(
@@ -861,6 +1018,52 @@ public sealed class ScannerPipelineTests
             }
 
             await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+        }
+    }
+
+    private sealed class ControlledMultiSessionProvider(
+        Func<string, string, MarketDataCapabilities, CancellationToken,
+            Task<MultiSessionStructuralWarmupResult>> warmup)
+        : IMultiSessionStructuralContextProvider
+    {
+        private int _calls;
+
+        public Task<MultiSessionStructuralWarmupResult> WarmupAsync(
+            string symbol,
+            string currentSessionId,
+            DateTimeOffset currentEventTimeUtc,
+            MarketDataCapabilities currentMarketData,
+            CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref _calls);
+            return warmup(
+                symbol,
+                currentSessionId,
+                currentMarketData,
+                cancellationToken);
+        }
+
+        public async Task WaitForCallsAsync(int expected)
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            while (Volatile.Read(ref _calls) < expected)
+            {
+                await Task.Delay(10, timeout.Token);
+            }
+        }
+    }
+
+    private sealed class RecordingMultiSessionStructureStore
+        : IMultiSessionStructureStore
+    {
+        public List<MultiSessionStructuralWarmupResult> Results { get; } = [];
+
+        public Task PersistAsync(
+            MultiSessionStructuralWarmupResult result,
+            CancellationToken cancellationToken)
+        {
+            Results.Add(result);
+            return Task.CompletedTask;
         }
     }
 

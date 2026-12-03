@@ -165,7 +165,8 @@ public sealed record PriorSessionWarmupOutcome(
 
 public sealed record PriorSessionWarmupResult(
     PriorSessionContext Context,
-    PriorSessionWarmupOutcome Outcome);
+    PriorSessionWarmupOutcome Outcome,
+    ImmediatePriorStructuralEvidence? ImmediatePriorStructuralEvidence = null);
 
 public sealed record PriorSessionWarmupOptions(
     int TimeoutSeconds = 120,
@@ -245,7 +246,8 @@ public sealed class PriorSessionContextProvider(
     PriorSessionHistoricalReconstructor? reconstructor = null,
     PriorSessionWarmupOptions? warmupOptions = null,
     TimeProvider? timeProvider = null,
-    ILogger<PriorSessionContextProvider>? logger = null) : IPriorSessionContextProvider
+    ILogger<PriorSessionContextProvider>? logger = null,
+    HistoricalWarmupConcurrencyLimiter? concurrencyLimiter = null) : IPriorSessionContextProvider
 {
     private readonly PriorSessionWarmupOptions _warmupOptions =
         warmupOptions ?? new PriorSessionWarmupOptions();
@@ -254,10 +256,10 @@ public sealed class PriorSessionContextProvider(
     private readonly ConcurrentDictionary<WarmupRequestKey, CancellationTokenSource> _scopeCancellations = new();
     private readonly ConcurrentDictionary<string, string> _activeSessions = new(
         StringComparer.OrdinalIgnoreCase);
-    private readonly SemaphoreSlim _concurrency =
-        new(
-            (warmupOptions ?? new PriorSessionWarmupOptions()).MaximumConcurrentWarmups,
-            (warmupOptions ?? new PriorSessionWarmupOptions()).MaximumConcurrentWarmups);
+    private readonly HistoricalWarmupConcurrencyLimiter _concurrency =
+        concurrencyLimiter
+        ?? new HistoricalWarmupConcurrencyLimiter(
+            warmupOptions ?? new PriorSessionWarmupOptions());
 
     public async Task<PriorSessionContextView> GetContextAsync(
         string symbol,
@@ -387,8 +389,7 @@ public sealed class PriorSessionContextProvider(
             cancellationToken, timeout.Token);
         try
         {
-            await _concurrency.WaitAsync(linked.Token);
-            try
+            using (await _concurrency.EnterAsync(linked.Token))
             {
                 return await ResolveWarmupAsync(
                     request,
@@ -396,10 +397,6 @@ public sealed class PriorSessionContextProvider(
                     currentMarketData,
                     pendingScope,
                     linked.Token);
-            }
-            finally
-            {
-                _concurrency.Release();
             }
         }
         catch (OperationCanceledException)
@@ -643,6 +640,36 @@ public sealed class PriorSessionContextProvider(
         }
 
         var status = MapWarmupStatus(historicalData, context.Completeness);
+        ImmediatePriorStructuralEvidence? structuralEvidence = null;
+        if (status == PriorSessionWarmupStatus.CompleteUsable)
+        {
+            try
+            {
+                structuralEvidence = MultiSessionStructuralEvidenceFactory.TryCreate(
+                    request.Symbol,
+                    request.CurrentSessionId,
+                    previous,
+                    historicalData,
+                    context);
+                if (structuralEvidence is null)
+                {
+                    logger?.LogWarning(
+                        "A.2.5 context is usable, but exact D-1 structural evidence could not be prepared for {Symbol}/{SessionId}; A.2.6 will report insufficient shared evidence.",
+                        request.Symbol,
+                        request.CurrentSessionId);
+                }
+            }
+            catch (Exception exception) when (
+                exception is ArgumentException or InvalidOperationException or InvalidDataException)
+            {
+                logger?.LogWarning(
+                    exception,
+                    "A.2.5 context remains usable, but shared D-1 structural evidence failed for {Symbol}/{SessionId}.",
+                    request.Symbol,
+                    request.CurrentSessionId);
+            }
+        }
+
         var terminal = new PriorSessionWarmupResult(
             context,
             new PriorSessionWarmupOutcome(
@@ -658,7 +685,8 @@ public sealed class PriorSessionContextProvider(
                 historicalData.PaginationExhausted,
                 historicalData.Provenance?.PagesRetrieved,
                 historicalData.Provenance?.DuplicateRecordsIgnored,
-                context.Completeness));
+                context.Completeness),
+            structuralEvidence);
         LogTerminal(terminal);
         return terminal;
     }

@@ -166,6 +166,28 @@ public sealed class LiveValidationDiagnosticsTests
             "Complete",
             PagesRetrieved: 7,
             DuplicateRecordsIgnored: 2));
+        var structuralPending = MultiSessionStructuralContextProvider.Pending(
+            "AAPL",
+            "current",
+            new MarketDataCapabilities(
+                "Alpaca",
+                "iex",
+                MarketDataCoverage.Limited,
+                true,
+                true,
+                true),
+            new ScannerConfiguration(),
+            Now);
+        diagnostics.MultiSessionStructuralWarmupStarted(structuralPending);
+        diagnostics.MultiSessionStructuralWarmupCompleted(
+            new MultiSessionStructuralWarmupResult(
+                null,
+                structuralPending with
+                {
+                    Status = MultiSessionHistoricalReconstructionStatus.ProviderFailure,
+                    Reason = "Synthetic provider failure.",
+                    CompletedAtUtc = Now.AddSeconds(1)
+                }));
 
         var snapshot = diagnostics.Snapshot();
         Assert.Equal(2, snapshot.ChannelCapacity);
@@ -187,6 +209,11 @@ public sealed class LiveValidationDiagnosticsTests
         Assert.Equal(1, snapshot.PriorSessionWarmup.CompleteUsableCount);
         Assert.Equal(7, snapshot.PriorSessionWarmup.MaximumPagesRetrieved);
         Assert.Equal(2, snapshot.PriorSessionWarmup.MaximumDuplicateRecordsIgnored);
+        Assert.Equal(1, snapshot.MultiSessionStructure.StartedCount);
+        Assert.Equal(1, snapshot.MultiSessionStructure.CompletedCount);
+        Assert.Equal(1, snapshot.MultiSessionStructure.FailedCount);
+        Assert.Equal(1_000, snapshot.MultiSessionStructure.MaximumElapsedMs);
+        Assert.True(snapshot.MultiSessionStructure.MaximumChannelDepthDuringWarmup <= 2);
         Assert.True(snapshot.DurationRequirementMet);
         Assert.True(snapshot.ValidationSuccessful);
         var json = JsonSerializer.Serialize(snapshot);

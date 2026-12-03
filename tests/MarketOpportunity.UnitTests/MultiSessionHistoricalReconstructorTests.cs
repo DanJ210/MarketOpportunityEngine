@@ -570,6 +570,87 @@ public sealed class MultiSessionHistoricalReconstructorTests
     }
 
     [Fact]
+    public async Task Shared_immediate_prior_evidence_reconstructs_only_d2_and_d3()
+    {
+        var source = new StubHistoricalSource((_, session, _) =>
+            Task.FromResult<HistoricalMarketSessionData?>(
+                CompleteData(session, SessionIndex(session.SessionId))));
+        var fixture = CreateFixture(source);
+        var d1Data = CompleteData(D1, SessionIndex(D1.SessionId));
+        var d1Context = new PriorSessionHistoricalReconstructor(
+                new PriorSessionContextBuilder(new FeatureCalculator()))
+            .Reconstruct(
+                "AAPL",
+                CurrentSession.SessionId,
+                D1,
+                d1Data,
+                Requirements,
+                new ScannerConfiguration());
+        var evidence = MultiSessionStructuralEvidenceFactory.TryCreate(
+            "AAPL",
+            CurrentSession.SessionId,
+            D1,
+            d1Data,
+            d1Context);
+
+        var result = await fixture.Reconstructor.ReconstructRemainingAsync(
+            "AAPL",
+            CurrentSession.SessionId,
+            CurrentSession.OpenAtUtc.AddMinutes(1),
+            Assert.IsType<ImmediatePriorStructuralEvidence>(evidence),
+            CancellationToken.None);
+
+        Assert.Equal(MultiSessionHistoricalReconstructionStatus.Available, result.Status);
+        Assert.Equal(new[] { D2.SessionId, D3.SessionId }, source.RequestedSessionIds);
+        Assert.Equal(2, result.Accounting.HistoricalRequests);
+        Assert.Equal(1, result.Accounting.PeakRawSessionsRetained);
+        Assert.Equal(new[] { D3.SessionId, D2.SessionId, D1.SessionId },
+            result.Assessment!.HistoricalSessionIds);
+    }
+
+    [Fact]
+    public async Task Shared_complete_d1_remains_independent_when_d2_fails()
+    {
+        var source = new StubHistoricalSource((_, session, _) =>
+            Task.FromResult<HistoricalMarketSessionData?>(session.SessionId == D2.SessionId
+                ? null
+                : CompleteData(session, SessionIndex(session.SessionId))));
+        var fixture = CreateFixture(source);
+        var d1Data = CompleteData(D1, SessionIndex(D1.SessionId));
+        var d1Context = new PriorSessionHistoricalReconstructor(
+                new PriorSessionContextBuilder(new FeatureCalculator()))
+            .Reconstruct(
+                "AAPL",
+                CurrentSession.SessionId,
+                D1,
+                d1Data,
+                Requirements,
+                new ScannerConfiguration());
+        var evidence = Assert.IsType<ImmediatePriorStructuralEvidence>(
+            MultiSessionStructuralEvidenceFactory.TryCreate(
+                "AAPL",
+                CurrentSession.SessionId,
+                D1,
+                d1Data,
+                d1Context));
+
+        var result = await fixture.Reconstructor.ReconstructRemainingAsync(
+            "AAPL",
+            CurrentSession.SessionId,
+            CurrentSession.OpenAtUtc.AddMinutes(1),
+            evidence,
+            CancellationToken.None);
+
+        Assert.Equal(PriorSessionContextStatus.Available, d1Context.Completeness);
+        Assert.NotEqual(MultiSessionHistoricalReconstructionStatus.Available, result.Status);
+        Assert.Equal(new[] { D2.SessionId }, source.RequestedSessionIds);
+        Assert.Equal(StructuralAssessmentCompleteness.Insufficient,
+            result.Assessment!.Completeness.Status);
+        Assert.Empty(result.Assessment.SupportZones);
+        Assert.Empty(result.Assessment.ResistanceZones);
+    }
+
+    [Fact]
     public async Task Calendar_provider_failure_is_reported_without_historical_retrieval()
     {
         var calendar = new StubCalendar(new Dictionary<string, MarketSessionCalendarResolution>

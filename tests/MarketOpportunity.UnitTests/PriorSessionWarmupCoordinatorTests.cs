@@ -49,6 +49,16 @@ public sealed class PriorSessionWarmupCoordinatorTests
         Assert.Equal(firstResult.Context.ContextId, secondResult.Context.ContextId);
         Assert.Equal(firstResult.Context.ContextId, reused.Context.ContextId);
         Assert.Equal(Prior.SessionId, reused.Outcome.Scope.PriorSessionId);
+        Assert.NotNull(reused.ImmediatePriorStructuralEvidence);
+        Assert.Equal(
+            Prior.SessionId,
+            reused.ImmediatePriorStructuralEvidence.Session.SessionId);
+        Assert.Equal(
+            reused.Context.SupportCandidates.Count
+            + reused.Context.ResistanceCandidates.Count,
+            MultiSessionStructuralEvidenceFactory
+                .CreateCompactPivots(reused.Context)
+                .Pivots.Count);
         Assert.Equal(1, calendar.Calls);
         Assert.Equal(1, historical.Calls);
     }
