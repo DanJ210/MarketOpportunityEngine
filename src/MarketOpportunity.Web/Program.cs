@@ -243,7 +243,9 @@ if (app.Environment.IsDevelopment() && diagnosticEnabled)
         .WithDescription("Development-only sidecar metrics and sanitized provider metadata; does not change scanner results.");
 }
 app.MapGet("/api/v1/opportunities", (ScannerState scanner) =>
-    Results.Ok(scanner.Read().Results
+{
+    var scannerState = scanner.Read();
+    return Results.Ok(scannerState.Results
         .Select(result => new OpportunityPublicationReadModel(
             result.Opportunity,
             result.Publication,
@@ -251,14 +253,17 @@ app.MapGet("/api/v1/opportunities", (ScannerState scanner) =>
             PreTradeReadinessReadModel.From(result),
             result.MarketSituation,
             result.MarketReactions,
-            result.PriorSessionWarmup))
+            result.PriorSessionWarmup,
+            StructuralContextSummaryFor(scannerState, result)))
         .OrderByDescending(result => result.Opportunity.AsOfUtc)
         .ThenBy(result => result.Opportunity.Symbol, StringComparer.Ordinal)
         .ThenBy(result => result.Opportunity.SessionId, StringComparer.Ordinal)
-        .ToArray()));
+        .ToArray());
+});
 app.MapGet("/api/v1/opportunities/{id:guid}", (Guid id, ScannerState scanner) =>
 {
-    var result = scanner.Read().Results
+    var scannerState = scanner.Read();
+    var result = scannerState.Results
         .SingleOrDefault(item => item.Opportunity.Id == id);
     return result is null
         ? Results.NotFound()
@@ -269,7 +274,8 @@ app.MapGet("/api/v1/opportunities/{id:guid}", (Guid id, ScannerState scanner) =>
             PreTradeReadinessReadModel.From(result),
             result.MarketSituation,
             result.MarketReactions,
-            result.PriorSessionWarmup));
+            result.PriorSessionWarmup,
+            StructuralContextSummaryFor(scannerState, result)));
 });
 app.MapGet("/api/v1/reactions", (string? symbol, string? sessionId, ScannerState scanner) =>
     Results.Ok(scanner.Read().Results
@@ -383,6 +389,29 @@ app.MapGet("/api/v1/symbols/{symbol}/snapshot", (string symbol, string? sessionI
     var result = snapshots.FirstOrDefault();
     return result is null ? Results.NotFound() : Results.Ok(result.Features);
 });
+app.MapGet(
+    "/api/v1/symbols/{symbol}/structural-context",
+    (string symbol, string? sessionId, ScannerState scanner) =>
+    {
+        var structural = scanner.Read().StructuralContexts
+            .Where(item => item.Outcome.Scope.Symbol.Equals(
+                symbol,
+                StringComparison.OrdinalIgnoreCase))
+            .Where(item => sessionId is null
+                || item.Outcome.Scope.CurrentSessionId.Equals(
+                    sessionId,
+                    StringComparison.Ordinal))
+            .OrderByDescending(item => item.Outcome.CompletedAtUtc)
+            .FirstOrDefault();
+        return structural is null
+            ? Results.NotFound()
+            : Results.Ok(StructuralContextReadModelFactory.From(structural));
+    })
+    .WithName("GetMultiSessionStructuralContext")
+    .WithSummary("Read the current bounded multi-session structural context.")
+    .WithDescription(
+        "Projects the current ScannerState assessment only; it does not call providers, " +
+        "reconstruct history, or expose raw pivots.");
 app.MapGet("/api/v1/symbols/{symbol}/prior-context", (string symbol, string? sessionId, ScannerState scanner) =>
 {
     var scannerState = scanner.Read();
@@ -411,5 +440,21 @@ app.MapGet("/api/v1/configuration/effective", (ScannerConfiguration configuratio
     Results.Ok(configuration));
 
 await app.RunAsync();
+
+static StructuralContextSummaryReadModel? StructuralContextSummaryFor(
+    ScannerReadModel scanner,
+    ScannerAnalysisResult result)
+{
+    var structural = scanner.StructuralContexts.FirstOrDefault(item =>
+        item.Outcome.Scope.Symbol.Equals(
+            result.Features.Symbol,
+            StringComparison.OrdinalIgnoreCase)
+        && item.Outcome.Scope.CurrentSessionId.Equals(
+            result.Features.SessionId,
+            StringComparison.Ordinal));
+    return structural is null
+        ? null
+        : StructuralContextReadModelFactory.Summary(structural);
+}
 
 public partial class Program { }

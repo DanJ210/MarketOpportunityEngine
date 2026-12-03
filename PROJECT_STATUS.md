@@ -1,7 +1,7 @@
 # Current Project Status
 
-**Current checkpoint:** All-symbol live throughput hardening: COMPLETE. MarketSituation correction is COMPLETE; A.2.6 Batch 3 is COMPLETE and the overall checkpoint remains IN PROGRESS pending owner review / Batch 4 scope.
-**A.2.6 Structural Significance + Multi-Session Trend Context:** IN PROGRESS / BATCH 3 COMPLETE
+**Current checkpoint:** All-symbol live throughput hardening: COMPLETE. MarketSituation correction is COMPLETE; A.2.6 Batch 4 is COMPLETE and the overall checkpoint remains IN PROGRESS pending final Batch 5 closeout.
+**A.2.6 Structural Significance + Multi-Session Trend Context:** IN PROGRESS / BATCH 4 COMPLETE
 **Updated:** 2026-12-03
 
 ## Milestones
@@ -37,8 +37,8 @@
 - **Batch 1 - Domain Contracts + Deterministic Structural Rules:** COMPLETE
 - **Batch 2 - Bounded Multi-Session Historical Reconstruction:** COMPLETE (offline compact/equivalence closeout)
 - **Batch 3 - Production Pipeline + Immutable Persistence:** COMPLETE
-- **Batch 4 - API + Blazor + Compatibility:** NOT STARTED
-- **Batch 5 - Final Validation + Documentation/Checkpoint Closeout:** NOT STARTED
+- **Batch 4 - API + Blazor + Compatibility:** COMPLETE
+- **Batch 5 - Final Validation + Documentation/Checkpoint Closeout:** NEXT / AUTHORIZED / NOT STARTED
 
 **Corrective internal batch status:**
 
@@ -48,7 +48,7 @@
 - **Correction Batch 4 - Operational Hardening + Launcher/Host Consequences:** COMPLETE
 - **Correction Batch 5 - Sustained Host + Bounded Live Validation/Final Closeout:** COMPLETE
 
-**Immediate next task:** Owner review of A.2.6 Batch 3 results and the separate Batch 4 API/Blazor scope. Do not begin Batch 4 without authorization.
+**Immediate next task:** A.2.6 Batch 5 final validation and checkpoint closeout. Do not begin it automatically without the separate owner execution/review turn.
 
 ## Current state
 
@@ -86,6 +86,8 @@ A.2.6 Batch 2's offline reconstruction path uses the existing calendar/history c
 
 A.2.6 Batch 3 reuses A.2.5's terminal-before-analysis D-1 result and exact structural evidence, then retrieves D-2 and D-3 sequentially under the same bounded shared warm-up concurrency limit. A.2.6 completes independently after A.2.5, so D-2/D-3 failure cannot downgrade A.2.5 and A.2.6 does not add startup latency to existing eligible analysis. `ScannerState` retains only a bounded final assessment/status projection; late obsolete results cannot replace the active symbol/session. Completed assessments persist immutably through `20261203140000_AddMultiSessionStructuralPersistence`, with deterministic identity, idempotent replay, conflict failure, and no raw-history or pivot tables. Raw historical sessions remain at most one, pivots are not persisted, and `multi-session-structure-v1`, MarketSituation, MarketReaction, setup, TradePlan, tracking/readiness, queue policy, and `scanner-config-v20` are unchanged. Batch 3 intentionally adds no API or Blazor projection.
 
+A.2.6 Batch 4 exposes that current state through a provider-free projection-only `GET /api/v1/symbols/{symbol}/structural-context?sessionId={sessionId}` endpoint, an additive compact opportunity summary, and a separate Blazor **STRUCTURAL CONTEXT** section. The read model retains three chronological session summaries, exact trend/zone/representative evidence, status/reason, distinct evidence-known versus availability time, historical/live provenance, and omitted zone counts. It is enforced below 32 KiB and excludes raw/compact pivots. Deterministic explanations describe completed-session structure only; no recommendation, confidence, trading-action, AI explanation, cross-layer inference, SQL schema, provider, analytical, queue, or decision-behavior change was added.
+
 Tracked associations/lifecycle and immutable readiness assessments persist to SQL Server via the hand-written idempotent migration `20261101120000_AddTrackedOpportunityReadiness` (`tracked_opportunity`, `pre_trade_readiness_assessment`); only documented lifecycle fields may change, terminal candidates are never replaced in place, and active candidates are restored on restart and reevaluated from current trustworthy market state. Feed/data-health problems suspend readiness in the in-memory `ScannerState` projection without terminating or mutating the tracked plan; recovery reevaluates the same `PlanId`. See [ADR-008](./docs/adr/ADR-008-tracked-opportunity-readiness.md). The dashboard adds a PRE-TRADE READINESS section with plain-language states ("Candidate entry conditions are aligned." for Entry Ready) and the opportunity API responses expose the tracked identity, readiness state/reason, context mode, entry zone, distances, invalidation, Target 1, and reward/risk. The recorded fixture yields no confirmed structure, so it produces no tracked candidates and readiness honestly reports no tracked candidate.
 
 The scanner does not know the user's actual holdings; readiness states describe market conditions, not positions, and Entry Ready is not an instruction to trade. Position-management states such as `MANAGE`, `TAKE PROFIT`, and `EXIT` require a `PositionContext`, which is not implemented. Reward/risk is descriptive; no minimum reward/risk veto has been approved or implemented.
@@ -99,6 +101,8 @@ The scanner does not know the user's actual holdings; readiness states describe 
 **Live MarketSituation cadence hardening: COMPLETE.** The live pipeline evaluates/persists MarketSituation immediately for a new symbol/session and then at the configured per-scope interval, default 900 seconds, while five-second ordinary event batches continue through feature/opportunity persistence and MarketReaction processing. Focused `ScannerPipelineTests` passed **25/25**, the full offline unit suite passed **562/562**, hosted shutdown coverage passed **4/4**, and the final AAPL live run observed one MarketSituation write during 600 seconds. Separate stable candidate-universe reuse remains a future optimization, not a closeout blocker.
 
 **A.2.6 Batch 3: COMPLETE (offline + guarded SQL + hosted).** Focused A.2.6/warm-up/pipeline/diagnostics coverage passed **158/158**, full offline units passed **571/571**, guarded multi-session persistence/migration coverage passed **3/3**, and the complete guarded integration suite passed **71/71**. The final solution build passed with **0 warnings/errors**. Validation proved D-1 is reused rather than retrieved twice, D-2/D-3 are sequential, peak raw sessions remain **1**, A.2.6 does not gate existing analysis, late obsolete results are rejected, final assessment JSON stays below 16 KiB, raw history/pivots are not persisted, and API/Blazor/MarketSituation/MarketReaction/opportunity/TradePlan/readiness behavior remains unchanged. No live provider run was required or performed for Batch 3.
+
+**A.2.6 Batch 4: COMPLETE (presentation/read-model only).** Focused read-model and hosted API/Blazor coverage passed **26/26**, including lifecycle/trend explanations, exact decimal/provenance/evidence times, chronological sessions, no-opportunity access, Pending/failure states, opportunity compatibility, evidence expansion, support/resistance zone variants, and a 100,000-pivot internal input. The small structural response measured **3,781 bytes** and the 100,000-pivot response **3,808 bytes** under the 32 KiB bound; the Blazor panel rendered only bounded zones/representatives. The full offline suite passed **591/591**, full guarded integrations **77/77**, and build **0 warnings/errors**. No SQL schema, provider run, API recomputation/provider call, raw pivot exposure, analytical definition, trading behavior, or scanner configuration changed.
 
 **MarketSituation provenance + persistence Correction Batch 2: COMPLETE (guarded SQL).** Persistence mapping/size tests passed **6/6**; clean-schema, existing-schema/legacy-row, and rerun migration coverage passed **2/2** after independent `DB_NAME()` verification of the dedicated integration catalog. V2 SQL round-trip/replay/conflict/atomicity coverage passed **4/4**. The **100,005-candidate** case persisted in **101 batches of 1,000**, took **26.363 seconds** for normalized writes plus verification, and produced a **4,065-byte** compact assessment, with the same 4,065-byte largest compact SQL parameter. Legacy/MarketReaction SQL regressions passed **18/18**. Full guarded integrations passed **58/58**, full offline units **540/540**, and build **0 warnings/errors**. Legacy JSON was unchanged/readable, no backfill/live provider/API/Blazor/host/launcher/A.2.6 Batch 2 work occurred.
 
@@ -152,8 +156,8 @@ The approved implementation is divided into four batches, all COMPLETE: **Batch 
 
 **A.2.5 Batches 1-4: COMPLETE.** Historical contracts and bounded Alpaca SIP infrastructure are implemented, approved results reconstruct into the existing prior-context contract, and production live Alpaca warm-up is integrated before first eligible symbol/session analysis. Final offline, hosted, and guarded provider evidence is recorded above.
 
-**Immediate next task:** Owner review of the completed A.2.6 Batch 3 production/SQL evidence and separate authorization of Batch 4 API/Blazor compatibility. Corrective Batch 5, bounded AAPL validation, configured-universe bounded live validation, and A.2.6 Batch 3 are complete.
+**Immediate next task:** A.2.6 Batch 5 final validation and checkpoint closeout. Corrective Batch 5, bounded AAPL validation, configured-universe bounded live validation, and A.2.6 Batches 1-4 are complete.
 
-**Current blockers:** No remaining blocker exists for A.2.6 Batch 3. It should not be read as zero-lag market-day proof: the successful configured-universe run saturated the 5,000-event channel during startup and recovered with multi-minute event age. A.2.6 overall remains IN PROGRESS; Batch 4 is NOT STARTED and requires owner review/authorization.
+**Current blockers:** No Batch 4 blocker remains. It should not be read as zero-lag market-day proof: the successful configured-universe run saturated the 5,000-event channel during startup and recovered with multi-minute event age. A.2.6 overall remains IN PROGRESS; Batch 5 is NEXT / AUTHORIZED / NOT STARTED and must be executed in a separate closeout turn.
 
 Live-gap recovery, outcome tracking, backtesting, ML/ONNX inference, broker integration, and order execution remain outside approved scope. See the [product roadmap](./PRODUCT_ROADMAP.md) for durable direction and boundaries.

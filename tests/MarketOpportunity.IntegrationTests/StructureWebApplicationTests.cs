@@ -665,6 +665,404 @@ public sealed class StructureWebApplicationTests
         Assert.Contains("last eligible regular-session trade", html, StringComparison.OrdinalIgnoreCase);
     }
 
+    [Fact]
+    public async Task Structural_context_endpoint_and_opportunity_views_are_bounded_and_additive()
+    {
+        var structuralProvider = new CountingStructuralContextProvider();
+        await using var factory = new StructureApplicationFactory(
+            structuralProvider: structuralProvider);
+        using var client = factory.CreateClient();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var state = factory.Services.GetRequiredService<ScannerState>();
+        await WaitUntilAsync(
+            () => state.Read().Results.Count == 1,
+            timeout.Token);
+        var original = Assert.Single(state.Read().Results);
+
+        string? beforeOpportunity;
+        string? beforePublication;
+        string? beforeTradePlan;
+        string? beforeMarketSituation;
+        using (var opportunities = await client.GetAsync(
+                   "/api/v1/opportunities",
+                   timeout.Token))
+        using (var json = JsonDocument.Parse(
+                   await opportunities.Content.ReadAsStringAsync(timeout.Token)))
+        {
+            var item = Assert.Single(json.RootElement.EnumerateArray());
+            beforeOpportunity = item.GetProperty("opportunity").GetRawText();
+            beforePublication = item.GetProperty("publication").GetRawText();
+            beforeTradePlan = item.GetProperty("tradePlan").GetRawText();
+            beforeMarketSituation = item.GetProperty("marketSituation").GetRawText();
+            Assert.Equal(JsonValueKind.Null, item.GetProperty("structuralContext").ValueKind);
+        }
+
+        var structural = CreateStructuralResult(
+            "STRUCT",
+            original.Features.SessionId,
+            MultiSessionStructuralTrendState.Bullish);
+        state.CompleteMultiSessionStructuralWarmup(structural);
+
+        using (var response = await client.GetAsync(
+                   $"/api/v1/symbols/STRUCT/structural-context?sessionId={original.Features.SessionId}",
+                   timeout.Token))
+        using (var json = JsonDocument.Parse(
+                   await response.Content.ReadAsStringAsync(timeout.Token)))
+        {
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            var root = json.RootElement;
+            Assert.Equal("Available", root.GetProperty("status").GetString());
+            Assert.Equal("Bullish", root.GetProperty("trend").GetProperty("state").GetString());
+            Assert.Contains(
+                "higher highs and higher lows",
+                root.GetProperty("trend").GetProperty("explanation").GetString(),
+                StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(
+                new string?[] { "D3", "D2", "D1" },
+                root.GetProperty("historicalSessions").EnumerateArray()
+                    .Select(item => item.GetProperty("sessionId").GetString())
+                    .ToArray());
+            Assert.Equal(
+                101.234567890123456789m,
+                root.GetProperty("supportZones")[0].GetProperty("lowerBound").GetDecimal());
+            Assert.Equal("Alpaca",
+                root.GetProperty("provenance").GetProperty("historicalProvider").GetString());
+            Assert.Equal("sip",
+                root.GetProperty("provenance").GetProperty("historicalFeed").GetString());
+            Assert.Equal("iex",
+                root.GetProperty("provenance").GetProperty("liveFeed").GetString());
+            Assert.True(root.TryGetProperty("evidenceKnownAtUtc", out _));
+            Assert.True(root.TryGetProperty("availableAtUtc", out _));
+            Assert.False(root.TryGetProperty("compactPivots", out _));
+            Assert.False(root.TryGetProperty("confirmablePivots", out _));
+            Assert.InRange(
+                (await response.Content.ReadAsByteArrayAsync(timeout.Token)).Length,
+                1,
+                StructuralContextReadModelFactory.MaximumSerializedBytes);
+        }
+
+        using (var response = await client.GetAsync(
+                   "/api/v1/symbols/unknown/structural-context",
+                   timeout.Token))
+        {
+            Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        }
+        using (var response = await client.GetAsync(
+                   "/api/v1/symbols/STRUCT/structural-context?sessionId=unknown",
+                   timeout.Token))
+        {
+            Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        }
+
+        using (var opportunities = await client.GetAsync(
+                   "/api/v1/opportunities",
+                   timeout.Token))
+        using (var json = JsonDocument.Parse(
+                   await opportunities.Content.ReadAsStringAsync(timeout.Token)))
+        {
+            var item = Assert.Single(json.RootElement.EnumerateArray());
+            Assert.Equal(beforeOpportunity, item.GetProperty("opportunity").GetRawText());
+            Assert.Equal(beforePublication, item.GetProperty("publication").GetRawText());
+            Assert.Equal(beforeTradePlan, item.GetProperty("tradePlan").GetRawText());
+            Assert.Equal(beforeMarketSituation, item.GetProperty("marketSituation").GetRawText());
+            Assert.Equal("Bullish",
+                item.GetProperty("structuralContext").GetProperty("trendState").GetString());
+            Assert.False(
+                item.GetProperty("structuralContext").TryGetProperty("supportZones", out _));
+        }
+
+        using (var detail = await client.GetAsync(
+                   $"/api/v1/opportunities/{original.Opportunity.Id}",
+                   timeout.Token))
+        using (var json = JsonDocument.Parse(
+                   await detail.Content.ReadAsStringAsync(timeout.Token)))
+        {
+            Assert.Equal(
+                structural.Assessment!.Id,
+                json.RootElement.GetProperty("structuralContext")
+                    .GetProperty("assessmentId").GetGuid());
+        }
+
+        var html = await client.GetStringAsync("/", timeout.Token);
+        var start = html.IndexOf("STRUCTURAL CONTEXT", StringComparison.Ordinal);
+        Assert.True(start >= 0);
+        var end = html.IndexOf("</section>", start, StringComparison.Ordinal);
+        var section = html[start..(end + "</section>".Length)];
+        Assert.Contains("higher highs and higher lows", section, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Significant Support", section);
+        Assert.Contains("Significant Resistance", section);
+        Assert.Contains("Structural evidence and provenance", section);
+        Assert.Contains("Historical source: Alpaca", section);
+        Assert.Contains("historical-rest", section);
+        Assert.Contains("101.234567890123456789", section);
+        Assert.DoesNotContain("buy zone", section, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("sell zone", section, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("profit", section, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("confidence", section, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(0, structuralProvider.Calls);
+    }
+
+    [Fact]
+    public async Task Structural_context_remains_visible_without_an_opportunity_and_during_warming_or_failure()
+    {
+        await using var factory = new StructureApplicationFactory();
+        using var client = factory.CreateClient();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var state = factory.Services.GetRequiredService<ScannerState>();
+        await WaitUntilAsync(
+            () => state.Read().Results.Count == 1,
+            timeout.Token);
+
+        var pending = MultiSessionStructuralContextProvider.Pending(
+            "PENDING",
+            "pending-session",
+            new MarketDataCapabilities(
+                "Alpaca",
+                "iex",
+                MarketDataCoverage.Limited,
+                true,
+                true,
+                true),
+            new ScannerConfiguration(),
+            DateTimeOffset.UtcNow);
+        state.BeginMultiSessionStructuralWarmup(pending);
+        state.CompleteMultiSessionStructuralWarmup(
+            CreateStructuralResult(
+                "FAILED",
+                "failed-session",
+                MultiSessionStructuralTrendState.Insufficient,
+                MultiSessionHistoricalReconstructionStatus.ProviderFailure,
+                availableAssessment: false));
+
+        using (var pendingResponse = await client.GetAsync(
+                   "/api/v1/symbols/PENDING/structural-context?sessionId=pending-session",
+                   timeout.Token))
+        using (var pendingJson = JsonDocument.Parse(
+                   await pendingResponse.Content.ReadAsStringAsync(timeout.Token)))
+        {
+            Assert.Equal(HttpStatusCode.OK, pendingResponse.StatusCode);
+            Assert.Equal("Pending", pendingJson.RootElement.GetProperty("status").GetString());
+            Assert.Equal(
+                JsonValueKind.Null,
+                pendingJson.RootElement.GetProperty("availableAtUtc").ValueKind);
+        }
+        using (var failureResponse = await client.GetAsync(
+                   "/api/v1/symbols/FAILED/structural-context?sessionId=failed-session",
+                   timeout.Token))
+        using (var failureJson = JsonDocument.Parse(
+                   await failureResponse.Content.ReadAsStringAsync(timeout.Token)))
+        {
+            Assert.Equal(HttpStatusCode.OK, failureResponse.StatusCode);
+            Assert.Equal(
+                "ProviderFailure",
+                failureJson.RootElement.GetProperty("status").GetString());
+        }
+
+        var html = await client.GetStringAsync("/", timeout.Token);
+        Assert.Contains("MULTI-SESSION STRUCTURAL EVIDENCE", html);
+        Assert.Contains("Multi-session structural context is warming", html);
+        Assert.Contains("Current analysis continues independently", html);
+        Assert.Contains("PENDING", html);
+        Assert.Contains("FAILED", html);
+        Assert.DoesNotContain(
+            "CurrentSessionOnly",
+            ExtractFirstStructuralPanel(html));
+    }
+
+    [Fact]
+    public async Task Structural_dashboard_renders_every_trend_state_without_trading_language()
+    {
+        await using var factory = new StructureApplicationFactory();
+        using var client = factory.CreateClient();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var state = factory.Services.GetRequiredService<ScannerState>();
+        await WaitUntilAsync(
+            () => state.Read().Results.Count == 1,
+            timeout.Token);
+        foreach (var trend in Enum.GetValues<MultiSessionStructuralTrendState>())
+        {
+            state.CompleteMultiSessionStructuralWarmup(
+                CreateStructuralResult(
+                    $"TREND-{trend.ToString().ToUpperInvariant()}",
+                    "trend-session",
+                    trend));
+        }
+
+        var html = ExtractStandaloneStructuralContext(
+            await client.GetStringAsync("/", timeout.Token));
+        foreach (var trend in Enum.GetValues<MultiSessionStructuralTrendState>())
+        {
+            Assert.Contains(trend.ToString(), html);
+        }
+        Assert.Contains("Significant Support", html);
+        Assert.Contains("Significant Resistance", html);
+        Assert.Contains("Structural evidence and provenance", html);
+        Assert.DoesNotContain("Strong Support", html, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Weak Resistance", html, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("BUY", html, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("SELL", html, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("probability", html, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Structural_endpoint_preserves_existing_terminal_status_vocabulary()
+    {
+        await using var factory = new StructureApplicationFactory();
+        using var client = factory.CreateClient();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var state = factory.Services.GetRequiredService<ScannerState>();
+        var statuses = new[]
+        {
+            MultiSessionHistoricalReconstructionStatus.Unavailable,
+            MultiSessionHistoricalReconstructionStatus.Insufficient,
+            MultiSessionHistoricalReconstructionStatus.Partial,
+            MultiSessionHistoricalReconstructionStatus.Invalid,
+            MultiSessionHistoricalReconstructionStatus.Cancelled,
+            MultiSessionHistoricalReconstructionStatus.AuthenticationFailure,
+            MultiSessionHistoricalReconstructionStatus.EntitlementFailure,
+            MultiSessionHistoricalReconstructionStatus.LimitExceeded,
+            MultiSessionHistoricalReconstructionStatus.TimedOut,
+            MultiSessionHistoricalReconstructionStatus.ProviderFailure,
+            MultiSessionHistoricalReconstructionStatus.ReconstructionFailure
+        };
+        foreach (var status in statuses)
+        {
+            state.CompleteMultiSessionStructuralWarmup(
+                CreateStructuralResult(
+                    "LIFECYCLE",
+                    "lifecycle-session",
+                    MultiSessionStructuralTrendState.Insufficient,
+                    status,
+                    availableAssessment: false));
+            using var response = await client.GetAsync(
+                "/api/v1/symbols/LIFECYCLE/structural-context?sessionId=lifecycle-session",
+                timeout.Token);
+            using var json = JsonDocument.Parse(
+                await response.Content.ReadAsStringAsync(timeout.Token));
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.Equal(status.ToString(), json.RootElement.GetProperty("status").GetString());
+            Assert.Equal(
+                JsonValueKind.Null,
+                json.RootElement.GetProperty("availableAtUtc").ValueKind);
+            Assert.NotNull(
+                json.RootElement.GetProperty("warmupCompletedAtUtc").GetString());
+        }
+    }
+
+    [Fact]
+    public async Task Structural_dashboard_remains_bounded_for_one_hundred_thousand_internal_pivots()
+    {
+        await using var factory = new StructureApplicationFactory();
+        using var client = factory.CreateClient();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var state = factory.Services.GetRequiredService<ScannerState>();
+        var structural = CreateStructuralResult(
+            "LARGEPIVOTS",
+            "large-session",
+            MultiSessionStructuralTrendState.Bullish,
+            pivotCount: 100_000);
+        state.CompleteMultiSessionStructuralWarmup(structural);
+
+        var html = await client.GetStringAsync("/", timeout.Token);
+        var panel = ExtractFirstStructuralPanel(html);
+
+        Assert.Contains("LARGEPIVOTS", html);
+        Assert.DoesNotContain("compactPivots", panel, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("origin-99999", panel, StringComparison.Ordinal);
+        Assert.True(
+            CountOccurrences(panel, "class=\"structural-zone\"") <= 2,
+            "The normal dashboard must render only bounded projected zones.");
+        Assert.True(
+            CountOccurrences(panel, "<li>") <= 8,
+            "The normal dashboard must render only bounded representative evidence.");
+        Assert.InRange(panel.Length, 1, 20_000);
+    }
+
+    [Fact]
+    public async Task Structural_dashboard_renders_support_only_resistance_only_both_multiple_and_empty_zones()
+    {
+        await using var factory = new StructureApplicationFactory();
+        using var client = factory.CreateClient();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var state = factory.Services.GetRequiredService<ScannerState>();
+        await WaitUntilAsync(
+            () => state.Read().Results.Count == 1,
+            timeout.Token);
+        var modes = new[] { "SUPPORT", "RESISTANCE", "BOTH", "MULTIPLE", "EMPTY" };
+        foreach (var mode in modes)
+        {
+            var result = CreateStructuralResult(
+                $"ZONE-{mode}",
+                "zone-session",
+                MultiSessionStructuralTrendState.Range);
+            var assessment = result.Assessment!;
+            var support = mode is "SUPPORT" or "BOTH"
+                ? assessment.SupportZones
+                : mode == "MULTIPLE"
+                    ?
+                    [
+                        assessment.SupportZones[0],
+                        assessment.SupportZones[0] with
+                        {
+                            Id = Guid.NewGuid(),
+                            LowerBound = 102m,
+                            UpperBound = 102.1m
+                        }
+                    ]
+                    : [];
+            var resistance = mode is "RESISTANCE" or "BOTH"
+                ? assessment.ResistanceZones
+                : mode == "MULTIPLE"
+                    ?
+                    [
+                        assessment.ResistanceZones[0],
+                        assessment.ResistanceZones[0] with
+                        {
+                            Id = Guid.NewGuid(),
+                            LowerBound = 114m,
+                            UpperBound = 114.1m
+                        }
+                    ]
+                    : [];
+            state.CompleteMultiSessionStructuralWarmup(
+                result with
+                {
+                    Assessment = assessment with
+                    {
+                        SupportZones = support,
+                        ResistanceZones = resistance,
+                        OmittedSupportZoneCount = mode == "MULTIPLE" ? 2 : 0,
+                        OmittedResistanceZoneCount = mode == "MULTIPLE" ? 3 : 0
+                    }
+                });
+        }
+
+        var html = await client.GetStringAsync("/", timeout.Token);
+        foreach (var mode in modes)
+        {
+            Assert.Contains($"ZONE-{mode}", html);
+        }
+        Assert.Equal(
+            1,
+            CountOccurrences(ExtractStructuralPanelForSymbol(html, "ZONE-SUPPORT"), "class=\"structural-zone\""));
+        Assert.Equal(
+            1,
+            CountOccurrences(ExtractStructuralPanelForSymbol(html, "ZONE-RESISTANCE"), "class=\"structural-zone\""));
+        Assert.Equal(
+            2,
+            CountOccurrences(ExtractStructuralPanelForSymbol(html, "ZONE-BOTH"), "class=\"structural-zone\""));
+        var multiple = ExtractStructuralPanelForSymbol(html, "ZONE-MULTIPLE");
+        Assert.Equal(4, CountOccurrences(multiple, "class=\"structural-zone\""));
+        Assert.Contains("Omitted projection zones:", multiple);
+        Assert.Contains("2 support,", multiple);
+        Assert.Contains("3 resistance.", multiple);
+        var empty = ExtractStructuralPanelForSymbol(html, "ZONE-EMPTY");
+        Assert.Equal(0, CountOccurrences(empty, "class=\"structural-zone\""));
+        Assert.Contains(
+            "No qualifying multi-session support or resistance zone was projected.",
+            empty);
+    }
+
     [Theory]
     [InlineData(
         MarketSessionCalendarStatus.ProviderFailure,
@@ -1180,6 +1578,132 @@ public sealed class StructureWebApplicationTests
         return new PreTradeReadinessProjection(tracked, plan, assessment);
     }
 
+    private static MultiSessionStructuralWarmupResult CreateStructuralResult(
+        string symbol,
+        string sessionId,
+        MultiSessionStructuralTrendState trend,
+        MultiSessionHistoricalReconstructionStatus status =
+            MultiSessionHistoricalReconstructionStatus.Available,
+        bool availableAssessment = true,
+        int pivotCount = 12_000)
+    {
+        var asOfUtc = new DateTimeOffset(2026, 11, 6, 18, 30, 0, TimeSpan.Zero);
+        var sessions = new[]
+        {
+            new MultiSessionHistoricalSessionProjection(
+                "D3", null, asOfUtc.AddDays(-3).AddHours(-6.5), asOfUtc.AddDays(-3),
+                StructuralSessionCompleteness.Available, true, false,
+                112m, 100m, asOfUtc.AddDays(-3), "Alpaca", "sip", "historical-rest",
+                pivotCount, pivotCount * 100L),
+            new MultiSessionHistoricalSessionProjection(
+                "D2", "D3", asOfUtc.AddDays(-2).AddHours(-6.5), asOfUtc.AddDays(-2),
+                StructuralSessionCompleteness.Available, true, false,
+                113m, 101m, asOfUtc.AddDays(-2), "Alpaca", "sip", "historical-rest",
+                pivotCount, pivotCount * 100L),
+            new MultiSessionHistoricalSessionProjection(
+                "D1", "D2", asOfUtc.AddDays(-1).AddHours(-6.5), asOfUtc.AddDays(-1),
+                StructuralSessionCompleteness.Available, true, false,
+                114m, 102m, asOfUtc.AddDays(-1), "Alpaca", "sip", "historical-rest",
+                pivotCount, pivotCount * 100L)
+        };
+        MultiSessionStructuralAssessment? assessment = null;
+        if (availableAssessment)
+        {
+            var observations = new[]
+            {
+                new StructuralObservation(
+                    Guid.NewGuid(), symbol, "D3", StructuralRole.Support,
+                    StructuralObservationKind.RecurringConfirmedSwingLow,
+                    StructuralEligibilityReason.RecurringConfirmedSwingAcrossDistinctSessions,
+                    101.234567890123456789m, Guid.NewGuid(), "origin-d3", "confirmation-d3",
+                    asOfUtc.AddDays(-3).AddHours(-2), asOfUtc.AddDays(-3).AddHours(-1),
+                    asOfUtc.AddDays(-3), "Alpaca", "sip", "historical-rest",
+                    "features-v16", "session-swing-fractal-v1"),
+                new StructuralObservation(
+                    Guid.NewGuid(), symbol, "D2", StructuralRole.Resistance,
+                    StructuralObservationKind.CompleteSessionHigh,
+                    StructuralEligibilityReason.CompleteSessionExtreme,
+                    113.876543210987654321m, null, "origin-d2", null,
+                    asOfUtc.AddDays(-2).AddHours(-1), null,
+                    asOfUtc.AddDays(-2), "Alpaca", "sip", "historical-rest",
+                    null, null)
+            };
+            var support = new StructuralZone(
+                Guid.NewGuid(), StructuralRole.Support,
+                101.234567890123456789m, 101.250000000000000000m,
+                asOfUtc.AddDays(-1), ["D3", "D2"], [observations[0]],
+                [StructuralEligibilityReason.RecurringConfirmedSwingAcrossDistinctSessions],
+                2, 2, 1, "multi-session-structure-v1", "scanner-config-v20");
+            var resistance = new StructuralZone(
+                Guid.NewGuid(), StructuralRole.Resistance,
+                113.750000000000000000m, 113.876543210987654321m,
+                asOfUtc.AddDays(-1), ["D2", "D1"], [observations[1]],
+                [StructuralEligibilityReason.CompleteSessionExtreme],
+                2, 1, 0, "multi-session-structure-v1", "scanner-config-v20");
+            var intervals = trend switch
+            {
+                MultiSessionStructuralTrendState.Bullish =>
+                [
+                    new StructuralTrendInterval(
+                        "D3", "D2", StructuralIntervalTrend.Bullish,
+                        112m, 113m, 100m, 101m),
+                    new StructuralTrendInterval(
+                        "D2", "D1", StructuralIntervalTrend.Bullish,
+                        113m, 114m, 101m, 102m)
+                ],
+                _ => Array.Empty<StructuralTrendInterval>()
+            };
+            assessment = new MultiSessionStructuralAssessment(
+                Guid.NewGuid(),
+                symbol,
+                sessionId,
+                "D1",
+                asOfUtc,
+                asOfUtc.AddDays(-1),
+                "multi-session-structure-v1",
+                "scanner-config-v20",
+                ["D3", "D2", "D1"],
+                new MultiSessionStructuralCompleteness(
+                    StructuralAssessmentCompleteness.Available,
+                    true,
+                    true,
+                    ["D3", "D2", "D1"],
+                    "Three complete contiguous historical sessions are available."),
+                new MultiSessionStructuralTrend(
+                    trend,
+                    intervals,
+                    asOfUtc.AddDays(-1)),
+                [support],
+                [resistance],
+                0,
+                0);
+        }
+
+        return new MultiSessionStructuralWarmupResult(
+            assessment,
+            new MultiSessionStructuralWarmupOutcome(
+                new MultiSessionStructuralWarmupScope(
+                    symbol,
+                    sessionId,
+                    "Alpaca",
+                    "iex",
+                    "Alpaca",
+                    "sip",
+                    "historical-rest",
+                    "multi-session-structure-v1",
+                    "scanner-config-v20"),
+                status,
+                status == MultiSessionHistoricalReconstructionStatus.Available
+                    ? "Three complete contiguous historical sessions are available."
+                    : "Synthetic hosted structural-context outcome.",
+                "calendar-v1",
+                ["D3", "D2", "D1"],
+                null,
+                asOfUtc.AddSeconds(-5),
+                asOfUtc,
+                sessions));
+    }
+
     private static string ExtractSymbolOverview(string html)
     {
         var start = html.IndexOf("<section class=\"symbol-overview\"", StringComparison.Ordinal);
@@ -1187,6 +1711,52 @@ public sealed class StructureWebApplicationTests
         var end = html.IndexOf("</section>", start, StringComparison.Ordinal);
         Assert.True(end >= 0, "The SYMBOL OVERVIEW section was not closed.");
         return html[start..(end + "</section>".Length)];
+    }
+
+    private static string ExtractStandaloneStructuralContext(string html)
+    {
+        var start = html.IndexOf(
+            "structural-context-standalone",
+            StringComparison.Ordinal);
+        Assert.True(start >= 0);
+        return html[start..];
+    }
+
+    private static string ExtractFirstStructuralPanel(string html)
+    {
+        var start = html.IndexOf(
+            "class=\"invalidation-panel structural-context-panel\"",
+            StringComparison.Ordinal);
+        Assert.True(start >= 0);
+        var end = html.IndexOf("</section>", start, StringComparison.Ordinal);
+        Assert.True(end >= 0);
+        return html[start..(end + "</section>".Length)];
+    }
+
+    private static string ExtractStructuralPanelForSymbol(string html, string symbol)
+    {
+        var symbolStart = html.IndexOf($"<h2>{symbol}</h2>", StringComparison.Ordinal);
+        Assert.True(symbolStart >= 0, $"Missing structural symbol heading for {symbol}.");
+        var panelStart = html.IndexOf(
+            "class=\"invalidation-panel structural-context-panel\"",
+            symbolStart,
+            StringComparison.Ordinal);
+        Assert.True(panelStart >= 0, $"Missing structural panel for {symbol}.");
+        var panelEnd = html.IndexOf("</section>", panelStart, StringComparison.Ordinal);
+        Assert.True(panelEnd >= 0);
+        return html[panelStart..(panelEnd + "</section>".Length)];
+    }
+
+    private static int CountOccurrences(string text, string value)
+    {
+        var count = 0;
+        var index = 0;
+        while ((index = text.IndexOf(value, index, StringComparison.Ordinal)) >= 0)
+        {
+            count++;
+            index += value.Length;
+        }
+        return count;
     }
 
     private static async Task WaitUntilAsync(Func<bool> condition, CancellationToken cancellationToken)
@@ -1209,6 +1779,7 @@ public sealed class StructureWebApplicationTests
         private readonly IMarketSessionCalendar? _warmupCalendar;
         private readonly IHistoricalMarketDataSource? _warmupHistorical;
         private readonly IMarketDataSource? _warmupSource;
+        private readonly IMultiSessionStructuralContextProvider? _structuralProvider;
 
         public StructureApplicationFactory(
             bool useFixtureSource = false,
@@ -1220,7 +1791,8 @@ public sealed class StructureWebApplicationTests
             InMemoryReactionStore? reactionStore = null,
             IMarketSessionCalendar? warmupCalendar = null,
             IHistoricalMarketDataSource? warmupHistorical = null,
-            IMarketDataSource? warmupSource = null)
+            IMarketDataSource? warmupSource = null,
+            IMultiSessionStructuralContextProvider? structuralProvider = null)
         {
             _useFixtureSource = useFixtureSource;
             _simultaneousSituationSource = simultaneousSituationSource;
@@ -1232,6 +1804,7 @@ public sealed class StructureWebApplicationTests
             _warmupCalendar = warmupCalendar;
             _warmupHistorical = warmupHistorical;
             _warmupSource = warmupSource;
+            _structuralProvider = structuralProvider;
         }
 
         private static string WebProjectPath
@@ -1334,6 +1907,11 @@ public sealed class StructureWebApplicationTests
                 services.AddSingleton<IMarketSituationEvidenceStore>(EvidenceStore);
                 services.RemoveAll<IMarketReactionStore>();
                 services.AddSingleton<IMarketReactionStore>(_reactionStore);
+                if (_structuralProvider is not null)
+                {
+                    services.RemoveAll<IMultiSessionStructuralContextProvider>();
+                    services.AddSingleton(_structuralProvider);
+                }
             });
         }
 
@@ -1421,6 +1999,24 @@ public sealed class StructureWebApplicationTests
             Snapshot = featureSnapshot;
             TradePlan = tradePlan;
             return Task.CompletedTask;
+        }
+    }
+
+    private sealed class CountingStructuralContextProvider
+        : IMultiSessionStructuralContextProvider
+    {
+        public int Calls { get; private set; }
+
+        public Task<MultiSessionStructuralWarmupResult> WarmupAsync(
+            string symbol,
+            string currentSessionId,
+            DateTimeOffset currentEventTimeUtc,
+            MarketDataCapabilities currentMarketData,
+            CancellationToken cancellationToken)
+        {
+            Calls++;
+            throw new InvalidOperationException(
+                "The hosted structural endpoint must not start warm-up.");
         }
     }
 

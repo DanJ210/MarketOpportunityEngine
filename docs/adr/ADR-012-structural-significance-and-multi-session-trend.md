@@ -1,7 +1,7 @@
 # ADR-012: Structural significance and multi-session trend context
 
 - **Status:** Accepted
-- **Decision:** Add bounded, provider-independent `multi-session-structure-v1` contracts and deterministic analysis. A.2.6 Batches 1-3 are COMPLETE; the overall checkpoint remains IN PROGRESS pending separate Batch 4 API/UI and Batch 5 final-closeout authorization. Batch 2 retains every analytical pivot scalar in a compact exact representation, and Batch 3 production-wires the assessment without integrating it into any existing market-decision behavior.
+- **Decision:** Add bounded, provider-independent `multi-session-structure-v1` contracts and deterministic analysis. A.2.6 Batches 1-4 are COMPLETE; the overall checkpoint remains IN PROGRESS pending Batch 5 final closeout. Batch 2 retains every analytical pivot scalar in a compact exact representation, Batch 3 production-wires the assessment without integrating it into existing market-decision behavior, and Batch 4 projects only bounded structural evidence through API/Blazor.
 
 ## Context
 
@@ -30,6 +30,11 @@ Single-session swing observations and immediately preceding session context desc
 - Restart does not restore a current structural projection. The historical source recomputes the exact active symbol/session scope, while immutable prior assessments remain history.
 - A.2.6 remains separate descriptive evidence. It does not become a MarketSituation level, Reaction episode input, setup input, Opportunity score/veto, TradePlan geometry, publication gate, tracked-candidate signal, or readiness/EntryReady signal.
 - No queue capacity/full-mode, MarketSituation persistence cadence, scanner configuration version, or structural analytical definition changes are part of Batch 3.
+- Batch 4 is symbol/session presentation work, not opportunity-owned analytical state. A dedicated bounded read model projects only the current `ScannerState` result; it never calls providers or recomputes swings, clustering, trend, or historical reconstruction.
+- The normal structural read model carries the fixed three-session horizon, bounded zones, bounded representatives, omitted counts, deterministic eligibility/trend explanations, live-versus-historical provenance, and distinct analytical-evidence, warm-up-completion, and availability times. Raw events, compact pivot arrays, provider DTOs, and SQL history are excluded.
+- The serialized normal read model is operationally limited to 32 KiB. Size depends on bounded zones, representatives, fixed sessions, and prose, not internal pivot cardinality.
+- The dashboard renders STRUCTURAL CONTEXT separately from MARKET SITUATION, MARKET REACTION, TRADE PLAN, and PRE-TRADE READINESS. Opportunity projections receive only an additive compact summary; the canonical structural endpoint remains symbol/session scoped and works without an opportunity.
+- Plain-language explanations are deterministic templates over structured analysis. No AI/LLM explanation, probability, confidence, prediction, or trading instruction is introduced.
 - Structural roles do not reverse in v1. A.2.6 is parallel descriptive evidence and does not gate or change `MarketSituation`, `MarketReaction`, Opportunity, TradePlan, tracked selection, readiness, publication, or setup detection. MarketSituation v2 and structural-zone participation are explicitly deferred.
 
 ## Consequences
@@ -37,7 +42,8 @@ Single-session swing observations and immediately preceding session context desc
 - Batch 1 remains offline and provider independent and can be tested without ScannerPipeline registration.
 - `scanner-config-v20` carries the material A.2.6 settings while existing feature, swing, setup, TradePlan, readiness, situation, and reaction definition versions remain unchanged.
 - The Batch 2 implementation resolves the exact three-session horizon through existing calendar/history contracts and processes each historical response sequentially; peak raw historical sessions retained is at most one, and raw history is not persisted. The compact path retains all material pivot evidence up to the existing resource cap, uses value-type working data during evaluation, and converts only bounded representative observations to the public assessment shape. Full-pivot oracle and compact replay produce identical zones, bounds, counts, evidence times, trend, `ZoneId`, and `AssessmentId`; unsafe session-local reductions are regression-tested.
-- Batch 3 production-wires only pipeline/current-state/persistence behavior. It preserves the exact-three rule, A.2.5 independence, historical provenance, non-gating asynchronous availability, bounded diagnostics, the 5,000-event `Wait` queue, and the 300-second drain policy. API, Blazor, MarketSituation/MarketReaction integration, and trading behavior remain unimplemented and require later authorization.
+- Batch 3 production-wires only pipeline/current-state/persistence behavior. It preserves the exact-three rule, A.2.5 independence, historical provenance, non-gating asynchronous availability, bounded diagnostics, the 5,000-event `Wait` queue, and the 300-second drain policy.
+- Batch 4 adds only projection/API/Blazor presentation. It preserves the analytical result and all existing market-decision layers. Batch 5 final checkpoint validation/closeout is next and separately executed; no additional behavior is authorized by the presentation layer.
 - Threshold outcome research may refine defaults only through new material configuration/version decisions.
 
 See [ADR-007](./ADR-007-prior-session-context.md), [ADR-009](./ADR-009-market-situation-level-interaction.md), [ADR-010](./ADR-010-market-reaction-confirmation.md), [ADR-011](./ADR-011-live-prior-session-historical-source.md), and the [product roadmap](../../PRODUCT_ROADMAP.md#a26-structural-significance-and-multi-session-trend-context).

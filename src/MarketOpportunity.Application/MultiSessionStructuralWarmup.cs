@@ -230,7 +230,8 @@ public sealed record MultiSessionStructuralWarmupOutcome(
     IReadOnlyList<string> HistoricalSessionIds,
     MultiSessionHistoricalReconstructionAccounting? Accounting,
     DateTimeOffset StartedAtUtc,
-    DateTimeOffset CompletedAtUtc);
+    DateTimeOffset CompletedAtUtc,
+    IReadOnlyList<MultiSessionHistoricalSessionProjection>? HistoricalSessions = null);
 
 public sealed record MultiSessionStructuralWarmupResult(
     MultiSessionStructuralAssessment? Assessment,
@@ -490,7 +491,10 @@ public sealed class MultiSessionStructuralContextProvider(
                 reconstruction.Sessions.Select(item => item.SessionId).ToArray(),
                 reconstruction.Accounting,
                 startedAt,
-                completedAt));
+                completedAt,
+                reconstruction.Sessions
+                    .Select(StructuralContextReadModelFactory.ProjectSession)
+                    .ToArray()));
     }
 
     private static MultiSessionHistoricalReconstructionStatus MapPriorStatus(

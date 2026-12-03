@@ -1,0 +1,234 @@
+@using System.Globalization
+@if (Context is not null)
+{
+    <section class="invalidation-panel structural-context-panel" aria-label="Structural context">
+        <h3>STRUCTURAL CONTEXT</h3>
+        <p class="structural-status">
+            <strong>@StatusLabel(Context.Status)</strong>
+            <span> · @Context.Reason</span>
+        </p>
+
+        @if (Context.Status == MultiSessionHistoricalReconstructionStatus.Pending)
+        {
+            <p>Multi-session structural context is warming. Current analysis may continue independently.</p>
+        }
+        else
+        {
+            <div class="structural-context-layout">
+                <article>
+                    <h4>Multi-Session Trend</h4>
+                    <strong>@Context.Trend.State</strong>
+                    <p>@Context.Trend.Explanation</p>
+                    @if (Context.Trend.Intervals.Count > 0)
+                    {
+                        <ul class="structural-session-list">
+                            @foreach (var interval in Context.Trend.Intervals)
+                            {
+                                <li>
+                                    @interval.EarlierSessionId → @interval.LaterSessionId:
+                                    @interval.State
+                                    · highs @ExactPrice(interval.EarlierHigh) → @ExactPrice(interval.LaterHigh)
+                                    · lows @ExactPrice(interval.EarlierLow) → @ExactPrice(interval.LaterLow)
+                                </li>
+                            }
+                        </ul>
+                    }
+                </article>
+
+                <article>
+                    <h4>Historical Coverage</h4>
+                    <p>
+                        @Context.Completeness.AvailableSessionCount of
+                        @Context.Completeness.RequiredSessionCount required sessions complete.
+                    </p>
+                    @if (Context.HistoricalSessions.Count == 0)
+                    {
+                        <p>Historical session evidence is not yet available.</p>
+                    }
+                    else
+                    {
+                        <ol class="structural-session-list">
+                            @foreach (var session in Context.HistoricalSessions)
+                            {
+                                <li>
+                                    <strong>@session.SessionId</strong>
+                                    · @session.Completeness
+                                    · @FormatUtc(session.StartUtc) to @FormatUtc(session.EndUtc)
+                                    · high @ExactPrice(session.High) · low @ExactPrice(session.Low)
+                                    @if (!string.IsNullOrWhiteSpace(session.HistoricalProvider))
+                                    {
+                                        <span> · @session.HistoricalProvider / @session.HistoricalFeed / @session.HistoricalSourceKind</span>
+                                    }
+                                </li>
+                            }
+                        </ol>
+                    }
+                </article>
+            </div>
+
+            <div class="structural-zones">
+                @RenderZones("Significant Support", Context.SupportZones)
+                @RenderZones("Significant Resistance", Context.ResistanceZones)
+            </div>
+
+            @if (Context.SupportZones.Count == 0 && Context.ResistanceZones.Count == 0)
+            {
+                <p>No qualifying multi-session support or resistance zone was projected.</p>
+            }
+            @if (Context.OmittedSupportZoneCount > 0 || Context.OmittedResistanceZoneCount > 0)
+            {
+                <p class="muted">
+                    Omitted projection zones: @Context.OmittedSupportZoneCount support,
+                    @Context.OmittedResistanceZoneCount resistance.
+                </p>
+            }
+
+            <details class="structural-evidence">
+                <summary>Structural evidence and provenance</summary>
+                <p>
+                    Assessment: @ShortId(Context.AssessmentId)
+                    · definition: @Context.DefinitionVersion
+                    · configuration: @Context.ScannerConfigurationVersion
+                </p>
+                <p>
+                    Historical source: @Context.Provenance.HistoricalProvider ·
+                    @Context.Provenance.HistoricalFeed ·
+                    @Context.Provenance.HistoricalSourceKind.
+                    Live stream: @Context.Provenance.LiveProvider / @Context.Provenance.LiveFeed.
+                </p>
+                <p>
+                    Analysis as of @FormatUtc(Context.AssessmentAsOfUtc)
+                    · evidence known @FormatUtc(Context.EvidenceKnownAtUtc)
+                    · warm-up completed @FormatUtc(Context.WarmupCompletedAtUtc)
+                    · available @FormatUtc(Context.AvailableAtUtc)
+                </p>
+                <p>
+                    Calendar: @(Context.Provenance.CalendarId ?? "Unavailable")
+                    · completeness: @Context.Completeness.Explanation
+                </p>
+            </details>
+
+            @if (Context.Status != MultiSessionHistoricalReconstructionStatus.Available)
+            {
+                <p class="muted">
+                    Current analysis continues independently of unavailable multi-session structural context.
+                </p>
+            }
+        }
+
+        <p class="muted structural-disclaimer">
+            Descriptive historical structure only. It is not an instruction and does not change
+            current setup, Market Situation, Market Reaction, TradePlan, or readiness behavior.
+        </p>
+    </section>
+}
+
+@code {
+    [Parameter]
+    public StructuralContextReadModel? Context { get; set; }
+
+    private RenderFragment RenderZones(
+        string title,
+        IReadOnlyList<StructuralZoneReadModel> zones) => builder =>
+    {
+        var sequence = 0;
+        builder.OpenElement(sequence++, "article");
+        builder.OpenElement(sequence++, "h4");
+        builder.AddContent(sequence++, title);
+        builder.CloseElement();
+        if (zones.Count == 0)
+        {
+            builder.OpenElement(sequence++, "p");
+            builder.AddContent(sequence++, "No projected zone.");
+            builder.CloseElement();
+        }
+        else
+        {
+            foreach (var zone in zones)
+            {
+                builder.OpenElement(sequence++, "article");
+                builder.AddAttribute(sequence++, "class", "structural-zone");
+                builder.OpenElement(sequence++, "p");
+                builder.OpenElement(sequence++, "strong");
+                builder.AddContent(sequence++, $"{DisplayPrice(zone.LowerBound)} - {DisplayPrice(zone.UpperBound)}");
+                builder.CloseElement();
+                builder.AddContent(
+                    sequence++,
+                    $" · observed across {zone.DistinctSourceSessionCount} complete sessions");
+                builder.CloseElement();
+                builder.OpenElement(sequence++, "p");
+                builder.AddAttribute(sequence++, "class", "muted");
+                builder.AddContent(
+                    sequence++,
+                    string.Join(" ", zone.EligibilityReasons.Select(item => item.Explanation)));
+                builder.CloseElement();
+                builder.OpenElement(sequence++, "details");
+                builder.AddAttribute(sequence++, "class", "structural-zone-evidence");
+                builder.OpenElement(sequence++, "summary");
+                builder.AddContent(
+                    sequence++,
+                    $"Evidence ({zone.RepresentativeObservations.Count} bounded representatives)");
+                builder.CloseElement();
+                builder.OpenElement(sequence++, "ul");
+                foreach (var observation in zone.RepresentativeObservations)
+                {
+                    builder.OpenElement(sequence++, "li");
+                    builder.AddContent(
+                        sequence++,
+                        $"{ObservationLabel(observation.Kind)} at {ExactPrice(observation.Price)} " +
+                        $"from {observation.SourceSessionId}; candidate {FormatUtc(observation.CandidateEventTimeUtc)}, " +
+                        $"confirmed {FormatUtc(observation.ConfirmedAtEventTimeUtc)}, " +
+                        $"known {FormatUtc(observation.EvidenceKnownAtUtc)} · " +
+                        $"{ShortIdentity(observation.OriginEventIdentity)}");
+                    builder.CloseElement();
+                }
+                builder.CloseElement();
+                builder.CloseElement();
+                builder.CloseElement();
+            }
+        }
+        builder.CloseElement();
+    };
+
+    private static string StatusLabel(
+        MultiSessionHistoricalReconstructionStatus status) =>
+        status switch
+        {
+            MultiSessionHistoricalReconstructionStatus.Pending => "WARMING",
+            MultiSessionHistoricalReconstructionStatus.Available => "AVAILABLE",
+            MultiSessionHistoricalReconstructionStatus.Cancelled => "CANCELLED",
+            MultiSessionHistoricalReconstructionStatus.Insufficient => "INSUFFICIENT",
+            MultiSessionHistoricalReconstructionStatus.Partial => "PARTIAL",
+            _ => status.ToString().ToUpperInvariant()
+        };
+
+    private static string ObservationLabel(StructuralObservationKind kind) =>
+        kind switch
+        {
+            StructuralObservationKind.CompleteSessionHigh => "Complete-session high",
+            StructuralObservationKind.CompleteSessionLow => "Complete-session low",
+            StructuralObservationKind.RecurringConfirmedSwingHigh => "Recurring confirmed swing high",
+            StructuralObservationKind.RecurringConfirmedSwingLow => "Recurring confirmed swing low",
+            _ => kind.ToString()
+        };
+
+    private static string DisplayPrice(decimal price) =>
+        $"${price.ToString("0.00", CultureInfo.InvariantCulture)}";
+
+    private static string ExactPrice(decimal? price) =>
+        price is { } value
+            ? $"${value.ToString("G29", CultureInfo.InvariantCulture)}"
+            : "Unavailable";
+
+    private static string FormatUtc(DateTimeOffset? value) =>
+        value?.ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss 'UTC'", CultureInfo.InvariantCulture)
+        ?? "Unavailable";
+
+    private static string ShortId(Guid? id) =>
+        id is { } value ? value.ToString("N")[..12] : "Unavailable";
+
+    private static string ShortIdentity(string? identity) =>
+        string.IsNullOrWhiteSpace(identity)
+            ? "identity unavailable"
+            : identity[..Math.Min(12, identity.Length)];
+}

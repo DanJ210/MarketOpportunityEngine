@@ -108,6 +108,19 @@
         </section>
 
         <section class="opportunity-list" aria-label="Symbol and session analyses">
+            @foreach (var structural in _standaloneStructuralContexts)
+            {
+                <article class="opportunity-card structural-context-standalone">
+                    <header class="opportunity-heading">
+                        <div>
+                            <p class="eyebrow">MULTI-SESSION STRUCTURAL EVIDENCE</p>
+                            <h2>@structural.Symbol</h2>
+                            <p class="bias-line">Session: @structural.CurrentSessionId</p>
+                        </div>
+                    </header>
+                    <StructuralContextPanel Context="structural" />
+                </article>
+            }
             @foreach (var result in _results.OrderBy(item => item.Opportunity.SessionId, StringComparer.Ordinal)
                 .ThenBy(item => item.Opportunity.Symbol, StringComparer.Ordinal))
             {
@@ -273,6 +286,8 @@
                             <p>Market situation is not available for this analysis.</p>
                         }
                     </section>
+
+                    <StructuralContextPanel Context="StructuralContextFor(result)" />
 
                     <section class="invalidation-panel market-reaction-panel" aria-label="Market reaction">
                         <h3>MARKET REACTION</h3>
@@ -591,6 +606,8 @@
     private IJSObjectReference? _localTimeModule;
     private IReadOnlyList<string> _configuredSymbols = [];
     private IReadOnlyList<PriorSessionWarmupOutcome> _warmups = [];
+    private IReadOnlyList<StructuralContextReadModel> _structuralContexts = [];
+    private IReadOnlyList<StructuralContextReadModel> _standaloneStructuralContexts = [];
 
     private sealed record SymbolOverviewTile(
         ScannerAnalysisResult? Result,
@@ -652,6 +669,18 @@
         _results = result.Results;
         _configuredSymbols = ReadConfiguredLiveSymbols();
         _warmups = result.Warmups;
+        _structuralContexts = result.StructuralContexts
+            .Select(StructuralContextReadModelFactory.From)
+            .ToArray();
+        _standaloneStructuralContexts = _structuralContexts
+            .Where(context => !_results.Any(item =>
+                item.Features.Symbol.Equals(
+                    context.Symbol,
+                    StringComparison.OrdinalIgnoreCase)
+                && item.Features.SessionId.Equals(
+                    context.CurrentSessionId,
+                    StringComparison.Ordinal)))
+            .ToArray();
         _overview = BuildOverview(_results, _configuredSymbols, _warmups);
     }
 
@@ -810,6 +839,16 @@
                 && features.IsPriceDataValid
                 ? "Fresh"
                 : features.DataQuality.ToString();
+
+    private StructuralContextReadModel? StructuralContextFor(
+        ScannerAnalysisResult result) =>
+        _structuralContexts.FirstOrDefault(context =>
+            context.Symbol.Equals(
+                result.Features.Symbol,
+                StringComparison.OrdinalIgnoreCase)
+            && context.CurrentSessionId.Equals(
+                result.Features.SessionId,
+                StringComparison.Ordinal));
 
     private static string ClassificationLabel(OpportunityClassification classification) => classification switch
     {

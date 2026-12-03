@@ -115,7 +115,8 @@ public sealed record OpportunityPublicationReadModel(
     PreTradeReadinessReadModel? Readiness = null,
     MarketSituationReadModel? MarketSituation = null,
     IReadOnlyList<MarketReactionReadModel>? MarketReactions = null,
-    PriorSessionWarmupOutcome? PriorSessionWarmup = null);
+    PriorSessionWarmupOutcome? PriorSessionWarmup = null,
+    StructuralContextSummaryReadModel? StructuralContext = null);
 
 public sealed record PriorSessionContextReadModel(
     PriorSessionContext? Context,
