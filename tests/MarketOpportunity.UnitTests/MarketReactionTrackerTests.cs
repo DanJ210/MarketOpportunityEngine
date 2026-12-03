@@ -53,6 +53,29 @@ public sealed class MarketReactionTrackerTests
     }
 
     [Fact]
+    public async Task Uses_current_observation_cutoff_when_starting_from_pinned_situation()
+    {
+        var tracker = new MarketReactionTracker(_evaluator);
+        var situation = Situation(
+            "session-one",
+            Start,
+            SupportInteraction(100m, 99.9m, 100.1m),
+            null);
+
+        var reactions = await tracker.ObserveAsync(
+            situation,
+            Start.AddSeconds(1),
+            [Trade("session-one", 1, 100.05m)],
+            _configuration,
+            CaptureContext,
+            CancellationToken.None);
+
+        var reaction = Assert.Single(reactions);
+        Assert.Equal(Start.AddSeconds(1), reaction.Episode.StartedAtUtc);
+        Assert.Equal(MarketReactionStatus.Unresolved, reaction.Assessment.Status);
+    }
+
+    [Fact]
     public async Task Restart_marks_only_matching_session_episodes_unknown_and_never_confirms_them()
     {
         var store = new InMemoryReactionStore();

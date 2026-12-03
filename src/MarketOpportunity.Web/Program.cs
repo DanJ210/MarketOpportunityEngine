@@ -32,6 +32,8 @@ var scannerConfiguration = builder.Configuration.GetSection("Scanner").Get<Scann
     ?? new ScannerConfiguration();
 scannerConfiguration.Validate();
 builder.Services.AddSingleton(scannerConfiguration);
+builder.Services.AddSingleton<IMarketSituationPersistenceDispatcher,
+    MarketSituationPersistenceDispatcher>();
 var recoveryOptions = builder.Configuration.GetSection("MarketData:Recovery")
     .Get<LiveMarketDataRecoveryOptions>() ?? new LiveMarketDataRecoveryOptions();
 recoveryOptions.Validate();

@@ -18,6 +18,12 @@ public sealed class PriorSessionWarmupCoordinatorTests
         Definition("prior-session-b", new DateOnly(2026, 11, 6), 2026, 11, 6);
 
     [Fact]
+    public void Default_warmup_concurrency_is_bounded_for_multi_symbol_memory()
+    {
+        Assert.Equal(2, new PriorSessionWarmupOptions().MaximumConcurrentWarmups);
+    }
+
+    [Fact]
     public async Task Same_scope_shares_one_in_flight_warmup_and_reuses_terminal_success()
     {
         var release = new TaskCompletionSource<HistoricalMarketSessionData>(
