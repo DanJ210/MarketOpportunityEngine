@@ -4,6 +4,7 @@
 @inject ScannerConfiguration Configuration
 @inject IConfiguration AppConfiguration
 @inject IJSRuntime JS
+@inject BlazorCircuitState CircuitState
 
 <PageTitle>Market Opportunity Engine</PageTitle>
 
@@ -637,6 +638,7 @@
     protected override void OnInitialized()
     {
         Scanner.Changed += HandleChanged;
+        CircuitState.Connected += HandleChanged;
         ReadState();
     }
 
@@ -655,6 +657,11 @@
 
     private void HandleChanged()
     {
+        if (!CircuitState.IsConnected)
+        {
+            return;
+        }
+
         _ = InvokeAsync(() =>
         {
             ReadState();
@@ -1012,6 +1019,7 @@
     public async ValueTask DisposeAsync()
     {
         Scanner.Changed -= HandleChanged;
+        CircuitState.Connected -= HandleChanged;
 
         if (_localTimeModule is not null)
         {

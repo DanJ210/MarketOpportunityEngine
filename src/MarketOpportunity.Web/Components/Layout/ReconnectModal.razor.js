@@ -8,20 +8,32 @@ retryButton.addEventListener("click", retry);
 const resumeButton = document.getElementById("components-resume-button");
 resumeButton.addEventListener("click", resume);
 
+let retryInProgress = false;
+
 function handleReconnectStateChanged(event) {
     if (event.detail.state === "show") {
         reconnectModal.showModal();
+        registerRetryTriggers();
     } else if (event.detail.state === "hide") {
+        unregisterRetryTriggers();
         reconnectModal.close();
+    } else if (event.detail.state === "retrying") {
+        registerRetryTriggers();
     } else if (event.detail.state === "failed") {
-        document.addEventListener("visibilitychange", retryWhenDocumentBecomesVisible);
+        registerRetryTriggers();
     } else if (event.detail.state === "rejected") {
+        unregisterRetryTriggers();
         location.reload();
     }
 }
 
 async function retry() {
-    document.removeEventListener("visibilitychange", retryWhenDocumentBecomesVisible);
+    if (retryInProgress) {
+        return;
+    }
+
+    retryInProgress = true;
+    unregisterRetryTriggers();
 
     try {
         // Reconnect will asynchronously return:
@@ -29,7 +41,9 @@ async function retry() {
         // - false to mean we reached the server, but it rejected the connection (e.g., unknown circuit ID)
         // - exception to mean we didn't reach the server (this can be sync or async)
         const successful = await Blazor.reconnect();
-        if (!successful) {
+        if (successful) {
+            reconnectModal.close();
+        } else {
             // We have been able to reach the server, but the circuit is no longer available.
             // We'll reload the page so the user can continue using the app as quickly as possible.
             const resumeSuccessful = await Blazor.resumeCircuit();
@@ -41,7 +55,9 @@ async function retry() {
         }
     } catch (err) {
         // We got an exception, server is currently unavailable
-        document.addEventListener("visibilitychange", retryWhenDocumentBecomesVisible);
+        registerRetryTriggers();
+    } finally {
+        retryInProgress = false;
     }
 }
 
@@ -60,4 +76,16 @@ async function retryWhenDocumentBecomesVisible() {
     if (document.visibilityState === "visible") {
         await retry();
     }
+}
+
+function registerRetryTriggers() {
+    document.addEventListener("visibilitychange", retryWhenDocumentBecomesVisible);
+    window.addEventListener("focus", retry);
+    window.addEventListener("online", retry);
+}
+
+function unregisterRetryTriggers() {
+    document.removeEventListener("visibilitychange", retryWhenDocumentBecomesVisible);
+    window.removeEventListener("focus", retry);
+    window.removeEventListener("online", retry);
 }

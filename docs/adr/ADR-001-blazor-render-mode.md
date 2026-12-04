@@ -16,4 +16,7 @@ Render the application through Interactive Server components. Keep route/page co
 - Scanner logic and credentials remain server-side.
 - The hosted ASP.NET Core app carries the interactive UI and its circuits.
 - Browser disconnection interrupts the interactive circuit but does not affect analysis.
+- Dashboard render notifications are paused while a circuit connection is down and the
+  latest scanner snapshot is rendered once when the connection returns, avoiding a stale
+  render backlog during reconnect.
 - A dedicated SignalR application hub can be added when there is a real external event-stream requirement.
