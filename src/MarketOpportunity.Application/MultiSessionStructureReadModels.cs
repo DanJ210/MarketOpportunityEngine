@@ -222,8 +222,7 @@ public static class StructuralContextReadModelFactory
                 outcome.Scope.HistoricalFeed,
                 outcome.Scope.HistoricalSourceKind,
                 outcome.CalendarId));
-        EnsureBounded(mapped);
-        return mapped;
+        return EnsureBounded(mapped);
     }
 
     public static StructuralContextSummaryReadModel Summary(
@@ -406,14 +405,82 @@ public static class StructuralContextReadModelFactory
             observation.HistoricalFeed,
             observation.HistoricalSourceKind);
 
-    private static void EnsureBounded(StructuralContextReadModel readModel)
+    private static StructuralContextReadModel EnsureBounded(
+        StructuralContextReadModel readModel)
     {
         var bytes = SerializedBytes(readModel);
-        if (bytes > MaximumSerializedBytes)
+        if (bytes <= MaximumSerializedBytes)
         {
-            throw new InvalidOperationException(
-                $"Structural context read model is {bytes} bytes; the operational limit is " +
-                $"{MaximumSerializedBytes} bytes.");
+            return readModel;
         }
+
+        var supportZones = readModel.SupportZones.ToArray();
+        var resistanceZones = readModel.ResistanceZones.ToArray();
+        var omittedSupportZoneCount = readModel.OmittedSupportZoneCount;
+        var omittedResistanceZoneCount = readModel.OmittedResistanceZoneCount;
+        var bounded = readModel;
+
+        while (bytes > MaximumSerializedBytes)
+        {
+            var removableRepresentative = supportZones
+                .Select((zone, index) => (zone, index, Role: StructuralRole.Support))
+                .Concat(resistanceZones.Select((zone, index) =>
+                    (zone, index, Role: StructuralRole.Resistance)))
+                .Where(item => item.zone.RepresentativeObservations.Count > 0)
+                .OrderByDescending(item => item.zone.RepresentativeObservations.Count)
+                .ThenBy(item => item.Role)
+                .ThenBy(item => item.index)
+                .FirstOrDefault();
+            if (removableRepresentative.zone is not null)
+            {
+                var shortenedZone = removableRepresentative.zone with
+                {
+                    RepresentativeObservations = removableRepresentative.zone
+                        .RepresentativeObservations
+                        .Take(removableRepresentative.zone.RepresentativeObservations.Count - 1)
+                        .ToArray(),
+                    OmittedObservationCount =
+                        removableRepresentative.zone.OmittedObservationCount + 1
+                };
+                if (removableRepresentative.Role == StructuralRole.Support)
+                {
+                    supportZones[removableRepresentative.index] = shortenedZone;
+                }
+                else
+                {
+                    resistanceZones[removableRepresentative.index] = shortenedZone;
+                }
+            }
+            else if (supportZones.Length > 0 || resistanceZones.Length > 0)
+            {
+                if (supportZones.Length >= resistanceZones.Length)
+                {
+                    supportZones = supportZones[..^1];
+                    omittedSupportZoneCount++;
+                }
+                else
+                {
+                    resistanceZones = resistanceZones[..^1];
+                    omittedResistanceZoneCount++;
+                }
+            }
+            else
+            {
+                throw new InvalidOperationException(
+                    $"Structural context read model is {bytes} bytes; the operational limit is " +
+                    $"{MaximumSerializedBytes} bytes.");
+            }
+
+            bounded = readModel with
+            {
+                SupportZones = supportZones,
+                ResistanceZones = resistanceZones,
+                OmittedSupportZoneCount = omittedSupportZoneCount,
+                OmittedResistanceZoneCount = omittedResistanceZoneCount
+            };
+            bytes = SerializedBytes(bounded);
+        }
+
+        return bounded;
     }
 }

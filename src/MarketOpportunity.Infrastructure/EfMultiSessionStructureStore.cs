@@ -11,10 +11,6 @@ namespace MarketOpportunity.Infrastructure;
 public sealed class EfMultiSessionStructureStore(MarketOpportunityDbContext dbContext)
     : IMultiSessionStructureStore
 {
-    private const int MaximumAssessmentBytes = 16 * 1024;
-    private static readonly JsonSerializerOptions JsonOptions =
-        new(JsonSerializerDefaults.Web);
-
     public async Task PersistAsync(
         MultiSessionStructuralWarmupResult result,
         CancellationToken cancellationToken)
@@ -25,19 +21,14 @@ public sealed class EfMultiSessionStructureStore(MarketOpportunityDbContext dbCo
                 "Only completed non-null A.2.6 assessments can be persisted.",
                 nameof(result));
         Validate(result, assessment);
-        var assessmentJson = JsonSerializer.Serialize(assessment, JsonOptions);
-        var assessmentBytes = Encoding.UTF8.GetByteCount(assessmentJson);
-        if (assessmentBytes > MaximumAssessmentBytes)
-        {
-            throw new InvalidOperationException(
-                $"Multi-session assessment '{assessment.Id}' exceeds the {MaximumAssessmentBytes}-byte persistence bound.");
-        }
-
+        var assessmentJson =
+            MultiSessionStructurePersistenceSerializer.Serialize(assessment);
         var digest = Convert.ToHexString(
-            SHA256.HashData(Encoding.UTF8.GetBytes(assessmentJson)));
+            SHA256.HashData(Encoding.UTF8.GetBytes(
+                MultiSessionStructurePersistenceSerializer.SerializeMaterial(assessment))));
         var historicalSessionIdsJson = JsonSerializer.Serialize(
             assessment.HistoricalSessionIds,
-            JsonOptions);
+            JsonSerializerOptions.Web);
         var existing = await dbContext.MultiSessionStructuralAssessments
             .SingleOrDefaultAsync(item => item.Id == assessment.Id, cancellationToken);
         if (existing is not null)
@@ -131,4 +122,72 @@ public sealed class EfMultiSessionStructureStore(MarketOpportunityDbContext dbCo
                 "The multi-session structural assessment does not match its production warm-up scope.");
         }
     }
+}
+
+public static class MultiSessionStructurePersistenceSerializer
+{
+    public const int MaximumAssessmentBytes = 16 * 1024;
+    private static readonly JsonSerializerOptions JsonOptions =
+        new(JsonSerializerDefaults.Web);
+
+    public static string Serialize(MultiSessionStructuralAssessment assessment)
+    {
+        ArgumentNullException.ThrowIfNull(assessment);
+        var bounded = assessment;
+        var supportZones = assessment.SupportZones.ToArray();
+        var resistanceZones = assessment.ResistanceZones.ToArray();
+        var json = SerializeMaterial(bounded);
+        var bytes = Encoding.UTF8.GetByteCount(json);
+
+        while (bytes > MaximumAssessmentBytes)
+        {
+            var removableRepresentative = supportZones
+                .Select((zone, index) => (zone, index, Role: StructuralRole.Support))
+                .Concat(resistanceZones.Select((zone, index) =>
+                    (zone, index, Role: StructuralRole.Resistance)))
+                .Where(item => item.zone.RepresentativeObservations.Count > 0)
+                .OrderByDescending(item => item.zone.RepresentativeObservations.Count)
+                .ThenBy(item => item.Role)
+                .ThenBy(item => item.index)
+                .FirstOrDefault();
+            if (removableRepresentative.zone is null)
+            {
+                throw new InvalidOperationException(
+                    $"Multi-session assessment '{assessment.Id}' remains {bytes} bytes without " +
+                    $"representative observations; the persistence limit is " +
+                    $"{MaximumAssessmentBytes} bytes.");
+            }
+
+            var shortenedZone = removableRepresentative.zone with
+            {
+                RepresentativeObservations = removableRepresentative.zone
+                    .RepresentativeObservations
+                    .Take(removableRepresentative.zone.RepresentativeObservations.Count - 1)
+                    .ToArray(),
+                OmittedObservationCount =
+                    removableRepresentative.zone.OmittedObservationCount + 1
+            };
+            if (removableRepresentative.Role == StructuralRole.Support)
+            {
+                supportZones[removableRepresentative.index] = shortenedZone;
+            }
+            else
+            {
+                resistanceZones[removableRepresentative.index] = shortenedZone;
+            }
+
+            bounded = assessment with
+            {
+                SupportZones = supportZones,
+                ResistanceZones = resistanceZones
+            };
+            json = SerializeMaterial(bounded);
+            bytes = Encoding.UTF8.GetByteCount(json);
+        }
+
+        return json;
+    }
+
+    internal static string SerializeMaterial(MultiSessionStructuralAssessment assessment) =>
+        JsonSerializer.Serialize(assessment, JsonOptions);
 }

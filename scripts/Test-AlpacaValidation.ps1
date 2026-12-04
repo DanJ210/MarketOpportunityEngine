@@ -192,12 +192,12 @@ try {
     $env:DOTNET_ENVIRONMENT = 'Production'
     $env:ASPNETCORE_ENVIRONMENT = 'Staging'
     Invoke-LauncherCase 'IEX implicitly enables diagnostics and restores existing environment' $base
-    Assert-True ((Get-AppArgument '--MarketData:Diagnostics:DurationSeconds') -eq '600') 'IEX default must be 600 seconds.'
+    Assert-True ((Get-AppArgument '--MarketData:Diagnostics:DurationSeconds') -eq '1800') 'IEX default must be 1800 seconds.'
     $expectedDirectory = Join-Path $root 'artifacts\alpaca-validation\offline-iex'
     Assert-True ((Get-AppArgument '--MarketData:Diagnostics:Directory') -eq $expectedDirectory) 'Default directory is not repository/session scoped.'
     Assert-True ((Get-AppArgument '--Scanner:Universe:Symbols') -eq 'AAA,BBB') 'Distinct universe not preserved.'
     $summary = $testState.Output -join "`n"
-    foreach ($field in @('Feed=iex', 'SessionId=offline-iex', 'DurationSeconds=600', "Port=$port",
+    foreach ($field in @('Feed=iex', 'SessionId=offline-iex', 'DurationSeconds=1800', "Port=$port",
         'Database=MarketOpportunityEngine_LiveValidationTests', 'DistinctSymbols=2',
         'DiagnosticsDirectory=', 'InstrumentationEnabled=True', 'Environment=Development')) {
         Assert-True ($summary.Contains($field)) "Missing summary field $field."
@@ -210,7 +210,7 @@ try {
     $clockData = Get-Content -LiteralPath (Join-Path $expectedDirectory 'offline-iex.clock.json') -Raw | ConvertFrom-Json
     Assert-True ($result.SessionId -eq 'offline-iex' -and $clockData.SessionId -eq 'offline-iex') 'Session artifacts disagree on SessionId.'
     Assert-True ($result.ProcessExitCode -eq 0 -and $result.ProcessExitCodeCaptured) 'Launcher result did not capture exit code 0.'
-    Assert-True ($result.ConfiguredDurationSeconds -eq 600) 'Launcher result omitted configured duration.'
+    Assert-True ($result.ConfiguredDurationSeconds -eq 1800) 'Launcher result omitted configured duration.'
     Assert-True ($result.LauncherSucceeded -and $result.DiagnosticsIndicatedSuccess) 'Launcher did not classify complete success evidence.'
     Assert-True ($result.DurationRequirementMet -and $result.ArtifactValidationSucceeded) 'Launcher omitted success-gate evidence.'
     Assert-True ([DateTimeOffset]::Parse($result.ProcessExitedUtc) -ge [DateTimeOffset]::Parse($result.ProcessStartedUtc)) 'Launcher exit time precedes start.'

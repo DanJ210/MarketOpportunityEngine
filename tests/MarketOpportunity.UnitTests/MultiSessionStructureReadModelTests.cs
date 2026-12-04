@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using MarketOpportunity.Application;
 using MarketOpportunity.Domain;
+using MarketOpportunity.Infrastructure;
 
 namespace MarketOpportunity.UnitTests;
 
@@ -148,6 +149,121 @@ public sealed class MultiSessionStructureReadModelTests
         Assert.DoesNotContain("compactPivots", largeJson, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("confirmablePivots", largeJson, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("origin-99999", largeJson, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Oversized_representative_projection_is_reduced_deterministically()
+    {
+        var result = CreateResult(
+            MultiSessionStructuralTrendState.Bullish,
+            MultiSessionHistoricalReconstructionStatus.Available);
+        var assessment = result.Assessment!;
+        var sourceZone = Assert.Single(assessment.SupportZones);
+        var supportZones = Enumerable.Range(0, 3)
+            .Select(index => CreateOversizedZone(
+                sourceZone,
+                StructuralRole.Support,
+                90m + index,
+                index))
+            .ToArray();
+        var resistanceZones = Enumerable.Range(0, 3)
+            .Select(index => CreateOversizedZone(
+                sourceZone,
+                StructuralRole.Resistance,
+                110m + index,
+                index + 10))
+            .ToArray();
+        var oversized = result with
+        {
+            Assessment = assessment with
+            {
+                SupportZones = supportZones,
+                ResistanceZones = resistanceZones
+            }
+        };
+
+        var first = StructuralContextReadModelFactory.From(oversized);
+        var second = StructuralContextReadModelFactory.From(oversized);
+        var projectedZones = first.SupportZones.Concat(first.ResistanceZones).ToArray();
+        var originalObservations = supportZones.Concat(resistanceZones)
+            .SelectMany(item => item.RepresentativeObservations)
+            .ToDictionary(item => item.Id);
+
+        Assert.Equal(
+            StructuralContextReadModelFactory.SerializedBytes(first),
+            StructuralContextReadModelFactory.SerializedBytes(second));
+        Assert.True(
+            StructuralContextReadModelFactory.SerializedBytes(first)
+            <= StructuralContextReadModelFactory.MaximumSerializedBytes);
+        Assert.True(
+            projectedZones.Sum(item => item.RepresentativeObservations.Count) < 54);
+        Assert.All(projectedZones, zone =>
+        {
+            Assert.Equal(
+                zone.TotalObservationCount,
+                zone.RepresentativeObservations.Count + zone.OmittedObservationCount);
+            Assert.All(zone.RepresentativeObservations, projected =>
+            {
+                var original = originalObservations[projected.ObservationId];
+                Assert.Equal(original.OriginEventIdentity, projected.OriginEventIdentity);
+                Assert.Equal(original.ConfirmationEventIdentity,
+                    projected.ConfirmationEventIdentity);
+            });
+        });
+    }
+
+    [Fact]
+    public void Persistence_projection_stays_bounded_without_removing_zones()
+    {
+        var result = CreateResult(
+            MultiSessionStructuralTrendState.Bullish,
+            MultiSessionHistoricalReconstructionStatus.Available);
+        var sourceZone = Assert.Single(result.Assessment!.SupportZones);
+        var assessment = result.Assessment with
+        {
+            SupportZones = Enumerable.Range(0, 3)
+                .Select(index => CreateOversizedZone(
+                    sourceZone,
+                    StructuralRole.Support,
+                    90m + index,
+                    index))
+                .ToArray(),
+            ResistanceZones = Enumerable.Range(0, 3)
+                .Select(index => CreateOversizedZone(
+                    sourceZone,
+                    StructuralRole.Resistance,
+                    110m + index,
+                    index + 10))
+                .ToArray()
+        };
+        var fullJson = JsonSerializer.Serialize(assessment, JsonSerializerOptions.Web);
+
+        var firstJson =
+            MultiSessionStructurePersistenceSerializer.Serialize(assessment);
+        var secondJson =
+            MultiSessionStructurePersistenceSerializer.Serialize(assessment);
+        var persisted = JsonSerializer.Deserialize<MultiSessionStructuralAssessment>(
+            firstJson,
+            JsonSerializerOptions.Web)!;
+        var persistedZones = persisted.SupportZones.Concat(persisted.ResistanceZones).ToArray();
+
+        Assert.True(
+            Encoding.UTF8.GetByteCount(fullJson)
+            > MultiSessionStructurePersistenceSerializer.MaximumAssessmentBytes);
+        Assert.True(
+            Encoding.UTF8.GetByteCount(firstJson)
+            <= MultiSessionStructurePersistenceSerializer.MaximumAssessmentBytes);
+        Assert.Equal(firstJson, secondJson);
+        Assert.Equal(assessment.SupportZones.Select(item => item.Id),
+            persisted.SupportZones.Select(item => item.Id));
+        Assert.Equal(assessment.ResistanceZones.Select(item => item.Id),
+            persisted.ResistanceZones.Select(item => item.Id));
+        Assert.True(
+            persistedZones.Sum(item => item.RepresentativeObservations.Count) < 54);
+        Assert.All(persistedZones, zone =>
+            Assert.Equal(
+                zone.TotalObservationCount,
+                zone.RepresentativeObservations.Count + zone.OmittedObservationCount));
     }
 
     private static MultiSessionStructuralWarmupResult CreateResult(
@@ -308,4 +424,45 @@ public sealed class MultiSessionStructureReadModelTests
             101m,
             90m,
             91m);
+
+    private static StructuralZone CreateOversizedZone(
+        StructuralZone source,
+        StructuralRole role,
+        decimal lowerBound,
+        int identityPrefix)
+    {
+        var observations = Enumerable.Range(0, 9)
+            .Select(index =>
+            {
+                var original = source.RepresentativeObservations[0];
+                return original with
+                {
+                    Id = Guid.NewGuid(),
+                    Role = role,
+                    Kind = role == StructuralRole.Support
+                        ? StructuralObservationKind.RecurringConfirmedSwingLow
+                        : StructuralObservationKind.RecurringConfirmedSwingHigh,
+                    SourceSessionId = $"D{3 - index / 3}",
+                    Price = lowerBound + index * 0.0001m,
+                    SourceSwingId = Guid.NewGuid(),
+                    OriginEventIdentity =
+                        $"{identityPrefix}-{index}-" + new string('o', 1_200),
+                    ConfirmationEventIdentity =
+                        $"{identityPrefix}-{index}-" + new string('c', 1_200)
+                };
+            })
+            .ToArray();
+        return source with
+        {
+            Id = Guid.NewGuid(),
+            Role = role,
+            LowerBound = lowerBound,
+            UpperBound = lowerBound + 0.001m,
+            SourceSessionIds = ["D3", "D2", "D1"],
+            RepresentativeObservations = observations,
+            DistinctSessionCount = 3,
+            TotalObservationCount = observations.Length,
+            OmittedObservationCount = 0
+        };
+    }
 }
