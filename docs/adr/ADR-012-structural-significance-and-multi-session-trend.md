@@ -1,7 +1,7 @@
 # ADR-012: Structural significance and multi-session trend context
 
 - **Status:** Accepted
-- **Decision:** Add bounded, provider-independent `multi-session-structure-v1` contracts and deterministic analysis. A.2.6 Batches 1-4 are COMPLETE; the overall checkpoint remains IN PROGRESS pending Batch 5 final closeout. Batch 2 retains every analytical pivot scalar in a compact exact representation, Batch 3 production-wires the assessment without integrating it into existing market-decision behavior, and Batch 4 projects only bounded structural evidence through API/Blazor.
+- **Decision:** Add bounded, provider-independent `multi-session-structure-v1` contracts and deterministic analysis. A.2.6 Batches 1-4 are COMPLETE; Batch 5 is PARTIAL and the overall checkpoint remains IN PROGRESS. Batch 2 retains every analytical pivot scalar in a compact exact representation, Batch 3 production-wires the assessment without integrating it into existing market-decision behavior, and Batch 4 projects only bounded structural evidence through API/Blazor.
 
 ## Context
 
@@ -43,7 +43,7 @@ Single-session swing observations and immediately preceding session context desc
 - `scanner-config-v20` carries the material A.2.6 settings while existing feature, swing, setup, TradePlan, readiness, situation, and reaction definition versions remain unchanged.
 - The Batch 2 implementation resolves the exact three-session horizon through existing calendar/history contracts and processes each historical response sequentially; peak raw historical sessions retained is at most one, and raw history is not persisted. The compact path retains all material pivot evidence up to the existing resource cap, uses value-type working data during evaluation, and converts only bounded representative observations to the public assessment shape. Full-pivot oracle and compact replay produce identical zones, bounds, counts, evidence times, trend, `ZoneId`, and `AssessmentId`; unsafe session-local reductions are regression-tested.
 - Batch 3 production-wires only pipeline/current-state/persistence behavior. It preserves the exact-three rule, A.2.5 independence, historical provenance, non-gating asynchronous availability, bounded diagnostics, the 5,000-event `Wait` queue, and the 300-second drain policy.
-- Batch 4 adds only projection/API/Blazor presentation. It preserves the analytical result and all existing market-decision layers. Batch 5 final checkpoint validation/closeout is next and separately executed; no additional behavior is authorized by the presentation layer.
+- Batch 4 adds only projection/API/Blazor presentation. It preserves the analytical result and all existing market-decision layers. Batch 5 validation is partial: deterministic/offline, guarded SQL, hosted, launcher, and build gates pass, but the bounded 2026-12-04 live run ended A.2.6 non-Available without retaining the exact terminal reason/session scope in aggregate diagnostics. Closeout remains blocked pending meaningful production-path evidence; no additional behavior or analytical tuning is authorized.
 - Threshold outcome research may refine defaults only through new material configuration/version decisions.
 
 See [ADR-007](./ADR-007-prior-session-context.md), [ADR-009](./ADR-009-market-situation-level-interaction.md), [ADR-010](./ADR-010-market-reaction-confirmation.md), [ADR-011](./ADR-011-live-prior-session-historical-source.md), and the [product roadmap](../../PRODUCT_ROADMAP.md#a26-structural-significance-and-multi-session-trend-context).

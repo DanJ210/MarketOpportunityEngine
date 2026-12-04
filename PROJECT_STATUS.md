@@ -1,8 +1,8 @@
 # Current Project Status
 
-**Current checkpoint:** All-symbol live throughput hardening: COMPLETE. MarketSituation correction is COMPLETE; A.2.6 Batch 4 is COMPLETE and the overall checkpoint remains IN PROGRESS pending final Batch 5 closeout.
-**A.2.6 Structural Significance + Multi-Session Trend Context:** IN PROGRESS / BATCH 4 COMPLETE
-**Updated:** 2026-12-03
+**Current checkpoint:** All-symbol live throughput hardening: COMPLETE. MarketSituation correction is COMPLETE; A.2.6 Batch 4 is COMPLETE and Batch 5 remains PARTIAL pending a successful production-path A.2.6 observation.
+**A.2.6 Structural Significance + Multi-Session Trend Context:** IN PROGRESS / BATCH 5 PARTIAL
+**Updated:** 2026-12-04
 
 ## Milestones
 
@@ -38,7 +38,7 @@
 - **Batch 2 - Bounded Multi-Session Historical Reconstruction:** COMPLETE (offline compact/equivalence closeout)
 - **Batch 3 - Production Pipeline + Immutable Persistence:** COMPLETE
 - **Batch 4 - API + Blazor + Compatibility:** COMPLETE
-- **Batch 5 - Final Validation + Documentation/Checkpoint Closeout:** NEXT / AUTHORIZED / NOT STARTED
+- **Batch 5 - Final Validation + Documentation/Checkpoint Closeout:** IN PROGRESS / PARTIAL
 
 **Corrective internal batch status:**
 
@@ -48,7 +48,7 @@
 - **Correction Batch 4 - Operational Hardening + Launcher/Host Consequences:** COMPLETE
 - **Correction Batch 5 - Sustained Host + Bounded Live Validation/Final Closeout:** COMPLETE
 
-**Immediate next task:** A.2.6 Batch 5 final validation and checkpoint closeout. Do not begin it automatically without the separate owner execution/review turn.
+**Immediate next task:** Establish an A.2.6 live Available production-path result or another exact, justified terminal result during an approved bounded provider rerun; diagnostics must retain the terminal status/reason and exact D-1/D-2/D-3 scope. No new analytical behavior or next milestone is authorized.
 
 ## Current state
 
@@ -104,7 +104,9 @@ The scanner does not know the user's actual holdings; readiness states describe 
 
 **A.2.6 Batch 4: COMPLETE (presentation/read-model only).** Focused read-model and hosted API/Blazor coverage passed **26/26**, including lifecycle/trend explanations, exact decimal/provenance/evidence times, chronological sessions, no-opportunity access, Pending/failure states, opportunity compatibility, evidence expansion, support/resistance zone variants, and a 100,000-pivot internal input. The small structural response measured **3,781 bytes** and the 100,000-pivot response **3,808 bytes** under the 32 KiB bound; the Blazor panel rendered only bounded zones/representatives. The full offline suite passed **591/591**, full guarded integrations **77/77**, and build **0 warnings/errors**. No SQL schema, provider run, API recomputation/provider call, raw pivot exposure, analytical definition, trading behavior, or scanner configuration changed.
 
-**A.2.6 live size-bound correction: OFFLINE FIX COMPLETE / LIVE RERUN REQUIRED.** The pre-correction 2026-12-04 all-symbol run failed after **492.301 seconds**: a completed structural read model was **34,102 bytes** above the 32 KiB presentation bound, and a later **31,796-byte** in-memory assessment exceeded the separate 16 KiB SQL persistence bound. The scanner correctly terminated with `PersistenceTerminalFailure` / `ScannerPersistenceException`; launcher success was false. Current source now deterministically projects additional representatives (and presentation zones only when necessary) within the read-model bound, preserves exact retained identities, updates omitted counts, retains every SQL zone, and binds the SQL digest to the full analytical material. Focused structural coverage passed **78/78**, full offline units **593/593**, and rebuilt structural web coverage **28/28**. The guarded SQL test remains blocked by missing dedicated test-database configuration. A live all-symbol rerun is still required before Batch 5 final closeout; the IEX launcher now defaults to 1,800 seconds, with the synthetic test feed unchanged at 30 seconds.
+**A.2.6 Batch 5 final validation: PARTIAL.** Final focused coverage passed **111/111**, hosted structural API/Blazor coverage passed **29/29**, guarded `DB_NAME()` preflight passed **1/1**, A.2.6 migration/persistence passed **3/3**, full guarded integrations passed **78/78**, full offline units passed **593/593**, launcher interception passed **23/23**, and build passed with **0 warnings/errors**. The 2026-12-04 bounded AAPL IEX run reconciled **21,159/21,159** produced/accepted/dequeued/analyzed/persisted events, recorded zero processing/persistence failures, completed drain with zero remaining work, exited 0, and passed launcher evidence. It processed **1,904,894** historical records across three reconstructed sessions, retained at most one raw session, and stayed bounded at an **893-byte** final assessment. A.2.6 nevertheless ended non-Available with zero zones; the diagnostic aggregate does not retain the terminal status/reason or exact D-1/D-2/D-3 identifiers, so the production success path is not established. A second diagnostic rerun after market close produced no active scanner scope and was not counted. Batch 5 and overall A.2.6 remain IN PROGRESS / PARTIAL until a meaningful live Available result is captured or the exact terminal outcome is independently explained and owner-approved.
+
+The pre-correction 2026-12-04 all-symbol size-bound defect is corrected offline and remains excluded from the latest passing results: the old run exceeded the 32 KiB presentation and 16 KiB SQL envelopes. The IEX launcher default was also corrected from 3,600 to the documented 1,800 seconds; this was a diagnostic/validation-default correction, not an analytical or queue-policy change.
 
 **MarketSituation provenance + persistence Correction Batch 2: COMPLETE (guarded SQL).** Persistence mapping/size tests passed **6/6**; clean-schema, existing-schema/legacy-row, and rerun migration coverage passed **2/2** after independent `DB_NAME()` verification of the dedicated integration catalog. V2 SQL round-trip/replay/conflict/atomicity coverage passed **4/4**. The **100,005-candidate** case persisted in **101 batches of 1,000**, took **26.363 seconds** for normalized writes plus verification, and produced a **4,065-byte** compact assessment, with the same 4,065-byte largest compact SQL parameter. Legacy/MarketReaction SQL regressions passed **18/18**. Full guarded integrations passed **58/58**, full offline units **540/540**, and build **0 warnings/errors**. Legacy JSON was unchanged/readable, no backfill/live provider/API/Blazor/host/launcher/A.2.6 Batch 2 work occurred.
 
@@ -158,8 +160,8 @@ The approved implementation is divided into four batches, all COMPLETE: **Batch 
 
 **A.2.5 Batches 1-4: COMPLETE.** Historical contracts and bounded Alpaca SIP infrastructure are implemented, approved results reconstruct into the existing prior-context contract, and production live Alpaca warm-up is integrated before first eligible symbol/session analysis. Final offline, hosted, and guarded provider evidence is recorded above.
 
-**Immediate next task:** A.2.6 Batch 5 final validation and checkpoint closeout. Corrective Batch 5, bounded AAPL validation, configured-universe bounded live validation, and A.2.6 Batches 1-4 are complete.
+**Immediate next task:** Resume the authorized A.2.6 Batch 5 live closeout during a meaningful regular-session window and retain the exact terminal status/reason plus D-1/D-2/D-3 scope. Do not tune analytical, queue, timeout, or persistence behavior to force success. Corrective Batch 5, prior bounded live validation, and A.2.6 Batches 1-4 remain complete.
 
-**Current blockers:** No Batch 4 blocker remains. It should not be read as zero-lag market-day proof: the successful configured-universe run saturated the 5,000-event channel during startup and recovered with multi-minute event age. A.2.6 overall remains IN PROGRESS; Batch 5 is NEXT / AUTHORIZED / NOT STARTED and must be executed in a separate closeout turn.
+**Current blockers:** A.2.6 Batch 5 is PARTIAL. Offline, SQL, hosted, launcher, and build gates pass, but the 2026-12-04 live AAPL run ended A.2.6 non-Available and its aggregate diagnostics omitted the terminal reason and exact historical-session identifiers. The configured-universe infrastructure result also remains delayed-mode evidence, not zero-lag market-day proof.
 
 Live-gap recovery, outcome tracking, backtesting, ML/ONNX inference, broker integration, and order execution remain outside approved scope. See the [product roadmap](./PRODUCT_ROADMAP.md) for durable direction and boundaries.
