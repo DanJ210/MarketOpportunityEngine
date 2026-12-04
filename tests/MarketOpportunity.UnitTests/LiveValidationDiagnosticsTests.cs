@@ -223,6 +223,129 @@ public sealed class LiveValidationDiagnosticsTests
     }
 
     [Fact]
+    public void Multi_session_terminal_diagnostics_preserve_exact_scope_status_and_reason()
+    {
+        var clock = new ManualClock();
+        using var diagnostics = new LiveValidationDiagnostics(clock);
+        var pending = MultiSessionStructuralContextProvider.Pending(
+            "AAPL",
+            "current",
+            new MarketDataCapabilities(
+                "Alpaca",
+                "iex",
+                MarketDataCoverage.Limited,
+                true,
+                true,
+                true),
+            new ScannerConfiguration(),
+            Now);
+        var sessionIds = new[] { "d3", "d2", "d1" };
+        var sessions = sessionIds
+            .Select((sessionId, index) =>
+                new MultiSessionHistoricalSessionProjection(
+                    sessionId,
+                    index == 0 ? null : sessionIds[index - 1],
+                    Now.AddDays(index - 3),
+                    Now.AddDays(index - 3).AddHours(6.5),
+                    index == 2
+                        ? StructuralSessionCompleteness.Insufficient
+                        : StructuralSessionCompleteness.Available,
+                    index != 2,
+                    index == 2,
+                    101 + index,
+                    99 + index,
+                    Now.AddDays(index - 3).AddHours(6.5),
+                    "Alpaca",
+                    "sip",
+                    "historical-rest",
+                    17_000 + index,
+                    6_000_000 + index))
+            .ToArray();
+
+        diagnostics.MultiSessionStructuralWarmupStarted(pending);
+        diagnostics.MultiSessionStructuralWarmupCompleted(
+            new MultiSessionStructuralWarmupResult(
+                null,
+                pending with
+                {
+                    Status = MultiSessionHistoricalReconstructionStatus.TimedOut,
+                    Reason = "The exact bounded multi-session reconstruction timed out.",
+                    CalendarId = "alpaca-us-equity-calendar-v2",
+                    HistoricalSessionIds = sessionIds,
+                    HistoricalSessions = sessions,
+                    CompletedAtUtc = Now.AddSeconds(121)
+                }));
+
+        var terminal = Assert.Single(
+            diagnostics.Snapshot().MultiSessionStructure.TerminalOutcomes);
+        Assert.Equal("AAPL", terminal.Symbol);
+        Assert.Equal("current", terminal.CurrentSessionId);
+        Assert.Equal("TimedOut", terminal.Status);
+        Assert.Equal(
+            "The exact bounded multi-session reconstruction timed out.",
+            terminal.Reason);
+        Assert.Equal("alpaca-us-equity-calendar-v2", terminal.CalendarId);
+        Assert.Equal(sessionIds, terminal.HistoricalSessionIds);
+        Assert.Equal(sessionIds, terminal.HistoricalSessions.Select(item => item.SessionId));
+        Assert.Equal(
+            StructuralSessionCompleteness.Insufficient.ToString(),
+            terminal.HistoricalSessions[^1].Completeness);
+        Assert.True(terminal.HistoricalSessions[^1].HasKnownGaps);
+        Assert.Equal(17_000, terminal.HistoricalSessions[0].PivotCount);
+        Assert.Equal(6_000_000, terminal.HistoricalSessions[0].CompactPivotEstimatedBytes);
+
+        var json = JsonSerializer.Serialize(
+            diagnostics.Snapshot(),
+            JsonSerializerOptions.Web);
+        Assert.Contains(
+            "\"historicalSessionIds\":[\"d3\",\"d2\",\"d1\"]",
+            json,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain("\"compactPivots\":", json, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Multi_session_terminal_diagnostics_are_bounded_by_completed_scope()
+    {
+        var clock = new ManualClock();
+        using var diagnostics = new LiveValidationDiagnostics(clock);
+        for (var index = 0; index < 40; index++)
+        {
+            var pending = MultiSessionStructuralContextProvider.Pending(
+                "AAPL",
+                $"current-{index:00}",
+                new MarketDataCapabilities(
+                    "Alpaca",
+                    "iex",
+                    MarketDataCoverage.Limited,
+                    true,
+                    true,
+                    true),
+                new ScannerConfiguration(),
+                Now.AddSeconds(index));
+            diagnostics.MultiSessionStructuralWarmupStarted(pending);
+            diagnostics.MultiSessionStructuralWarmupCompleted(
+                new MultiSessionStructuralWarmupResult(
+                    null,
+                    pending with
+                    {
+                        Status = MultiSessionHistoricalReconstructionStatus.TimedOut,
+                        Reason = $"Timed out for scope {index}.",
+                        HistoricalSessionIds = [$"d1-{index:00}"],
+                        CompletedAtUtc = Now.AddSeconds(index + 1)
+                    }));
+        }
+
+        var outcomes = diagnostics.Snapshot().MultiSessionStructure.TerminalOutcomes;
+        Assert.Equal(32, outcomes.Count);
+        Assert.DoesNotContain(
+            outcomes,
+            item => item.CurrentSessionId is "current-00" or "current-07");
+        Assert.Equal("current-39", outcomes[^1].CurrentSessionId);
+        Assert.Equal("Timed out for scope 39.", outcomes[^1].Reason);
+    }
+
+    [Fact]
     public void Validation_success_waits_for_reconciled_shutdown_drain()
     {
         var clock = new ManualClock();

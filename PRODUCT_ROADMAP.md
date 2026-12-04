@@ -261,6 +261,10 @@ Batch 3 is COMPLETE. Production live Alpaca warm-up now reuses A.2.5's exact D-1
 
 Batch 4 is COMPLETE. A bounded symbol/session read model projects the current ScannerState assessment through a dedicated API and a separate STRUCTURAL CONTEXT dashboard section, with chronological D-3/D-2/D-1 evidence, descriptive trend and zone explanations, bounded representatives, provenance, and distinct evidence/availability times. The normal response is capped at 32 KiB and exposes no raw/compact pivots. Opportunity list/detail receives only a compact additive summary, while symbols without a current opportunity retain structural-context access. API/UI projection never calls providers, recomputes analytics, changes decision behavior, or introduces AI explanation. Batch 5 is PARTIAL: offline, guarded SQL, hosted, launcher, and build gates pass, but the bounded AAPL live path ended A.2.6 non-Available and did not retain enough diagnostic status/reason/session detail to establish the required production success path. See [ADR-012](./docs/adr/ADR-012-structural-significance-and-multi-session-trend.md).
 
+### Proposed Structural Decision Context UX
+
+After A.2.6 closeout, a separately approved read-model/UI checkpoint may replace “No tracked candidate” as the primary symbol experience with a bounded composition of existing data health, multi-session structure, MarketSituation, MarketReaction, Opportunity/publication, and optional candidate/readiness evidence. This proposal does not aggregate a score, create a recommendation, or make A.2.6 participate in another analytical layer. Candidate absence remains a secondary factual state. The design is recorded as Proposed / NOT IMPLEMENTED in [ADR-014](./docs/adr/ADR-014-structural-decision-context.md); no UX implementation is authorized by the design alone.
+
 ## 4.8 Volatility and risk
 
 Inputs:

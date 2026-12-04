@@ -85,6 +85,44 @@ public sealed record PriorSessionWarmupDiagnosticSummary(
     int MaximumPagesRetrieved,
     int MaximumDuplicateRecordsIgnored);
 
+public sealed record MultiSessionStructuralSessionDiagnostic(
+    string SessionId,
+    string? PreviousSessionId,
+    DateTimeOffset? StartUtc,
+    DateTimeOffset? EndUtc,
+    string Completeness,
+    bool DeclaresCompleteCoverage,
+    bool HasKnownGaps,
+    decimal? High,
+    decimal? Low,
+    DateTimeOffset? EvidenceKnownAtUtc,
+    string? HistoricalProvider,
+    string? HistoricalFeed,
+    string? HistoricalSourceKind,
+    int PivotCount,
+    long CompactPivotEstimatedBytes);
+
+public sealed record MultiSessionStructuralTerminalDiagnostic(
+    string Symbol,
+    string CurrentSessionId,
+    string Status,
+    string Reason,
+    string? CalendarId,
+    IReadOnlyList<string> HistoricalSessionIds,
+    DateTimeOffset StartedAtUtc,
+    DateTimeOffset CompletedAtUtc,
+    Guid? AssessmentId,
+    DateTimeOffset? AssessmentAsOfUtc,
+    DateTimeOffset? EvidenceKnownAtUtc,
+    string? Completeness,
+    string? CompletenessReason,
+    string? TrendState,
+    int SupportZoneCount,
+    int ResistanceZoneCount,
+    string DefinitionVersion,
+    string ScannerConfigurationVersion,
+    IReadOnlyList<MultiSessionStructuralSessionDiagnostic> HistoricalSessions);
+
 public sealed record MultiSessionStructuralDiagnosticSummary(
     long StartedCount,
     long CompletedCount,
@@ -102,7 +140,8 @@ public sealed record MultiSessionStructuralDiagnosticSummary(
     long MaximumCompactSessionSummaryBytes,
     int PeakRawSessionsRetained,
     int MaximumFinalAssessmentBytes,
-    int MaximumFinalZones);
+    int MaximumFinalZones,
+    IReadOnlyList<MultiSessionStructuralTerminalDiagnostic> TerminalOutcomes);
 
 public enum ShutdownTrigger
 {
@@ -248,6 +287,9 @@ public sealed class LiveValidationDiagnostics : IDisposable
     private int _peakMultiSessionRawSessionsRetained;
     private int _maximumFinalMultiSessionAssessmentBytes;
     private int _maximumFinalMultiSessionZones;
+    private const int MaximumMultiSessionStructuralTerminalOutcomes = 32;
+    private readonly Dictionary<(string Symbol, string SessionId),
+        MultiSessionStructuralTerminalDiagnostic> _multiSessionStructuralTerminalOutcomes = [];
     private string _shutdownDrainStatus = "NotStarted";
     private const int MaximumShutdownEvents = 16;
     private readonly List<ShutdownTriggerEvent> _shutdownEvents = [];
@@ -731,7 +773,70 @@ public sealed class LiveValidationDiagnostics : IDisposable
                     result.Assessment.SupportZones.Count
                     + result.Assessment.ResistanceZones.Count);
             }
+
+            var terminal = CreateMultiSessionStructuralTerminalDiagnostic(result);
+            var key = (terminal.Symbol, terminal.CurrentSessionId);
+            _multiSessionStructuralTerminalOutcomes[key] = terminal;
+            while (_multiSessionStructuralTerminalOutcomes.Count
+                > MaximumMultiSessionStructuralTerminalOutcomes)
+            {
+                var oldest = _multiSessionStructuralTerminalOutcomes
+                    .OrderBy(item => item.Value.CompletedAtUtc)
+                    .ThenBy(item => item.Key.Symbol, StringComparer.Ordinal)
+                    .ThenBy(item => item.Key.SessionId, StringComparer.Ordinal)
+                    .First();
+                _multiSessionStructuralTerminalOutcomes.Remove(oldest.Key);
+            }
         }
+    }
+
+    private static MultiSessionStructuralTerminalDiagnostic
+        CreateMultiSessionStructuralTerminalDiagnostic(
+            MultiSessionStructuralWarmupResult result)
+    {
+        var outcome = result.Outcome;
+        var assessment = result.Assessment;
+        var sessions = outcome.HistoricalSessions ?? [];
+        return new MultiSessionStructuralTerminalDiagnostic(
+            outcome.Scope.Symbol,
+            outcome.Scope.CurrentSessionId,
+            outcome.Status.ToString(),
+            outcome.Reason,
+            outcome.CalendarId,
+            outcome.HistoricalSessionIds.ToArray(),
+            outcome.StartedAtUtc,
+            outcome.CompletedAtUtc,
+            assessment?.Id,
+            assessment?.AssessmentAsOfUtc,
+            assessment?.EvidenceKnownAtUtc,
+            assessment?.Completeness.Status.ToString(),
+            assessment?.Completeness.Reason,
+            assessment?.Trend.State.ToString(),
+            assessment?.SupportZones.Count ?? 0,
+            assessment?.ResistanceZones.Count ?? 0,
+            outcome.Scope.DefinitionVersion,
+            outcome.Scope.ScannerConfigurationVersion,
+            sessions
+                .OrderBy(item => item.StartUtc)
+                .ThenBy(item => item.EndUtc)
+                .ThenBy(item => item.SessionId, StringComparer.Ordinal)
+                .Select(item => new MultiSessionStructuralSessionDiagnostic(
+                    item.SessionId,
+                    item.PreviousSessionId,
+                    item.StartUtc,
+                    item.EndUtc,
+                    item.Completeness.ToString(),
+                    item.DeclaresCompleteCoverage,
+                    item.HasKnownGaps,
+                    item.High,
+                    item.Low,
+                    item.EvidenceKnownAtUtc,
+                    item.HistoricalProvider,
+                    item.HistoricalFeed,
+                    item.HistoricalSourceKind,
+                    item.PivotCount,
+                    item.CompactPivotEstimatedBytes))
+                .ToArray());
     }
 
     public void ProcessingFailed()
@@ -932,7 +1037,12 @@ public sealed class LiveValidationDiagnostics : IDisposable
                     _maximumCompactSessionSummaryBytes,
                     _peakMultiSessionRawSessionsRetained,
                     _maximumFinalMultiSessionAssessmentBytes,
-                    _maximumFinalMultiSessionZones));
+                    _maximumFinalMultiSessionZones,
+                    _multiSessionStructuralTerminalOutcomes.Values
+                        .OrderBy(item => item.CompletedAtUtc)
+                        .ThenBy(item => item.Symbol, StringComparer.Ordinal)
+                        .ThenBy(item => item.CurrentSessionId, StringComparer.Ordinal)
+                        .ToArray()));
         }
     }
 
