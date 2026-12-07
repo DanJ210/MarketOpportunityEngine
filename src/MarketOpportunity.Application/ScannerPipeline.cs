@@ -1339,18 +1339,34 @@ public sealed class ScannerPipeline(
                 }
 
                 var result = await entry.Value;
-                state.CompleteMultiSessionStructuralWarmup(result);
-                diagnostics?.MultiSessionStructuralWarmupCompleted(result);
                 if (result.Assessment is null || multiSessionStructureStore is null)
                 {
+                    state.CompleteMultiSessionStructuralWarmup(result);
+                    diagnostics?.MultiSessionStructuralWarmupCompleted(result);
                     continue;
                 }
 
+                var persistenceStarted = result with
+                {
+                    Outcome = result.Outcome with { PersistenceStarted = true }
+                };
+                state.CompleteMultiSessionStructuralWarmup(persistenceStarted);
+                diagnostics?.MultiSessionStructuralWarmupCompleted(persistenceStarted);
                 try
                 {
                     await multiSessionStructureStore.PersistAsync(
-                        result,
+                        persistenceStarted,
                         persistenceCancellation.Token);
+                    var persistenceCompleted = persistenceStarted with
+                    {
+                        Outcome = persistenceStarted.Outcome with
+                        {
+                            PersistenceCompleted = true
+                        }
+                    };
+                    state.CompleteMultiSessionStructuralWarmup(persistenceCompleted);
+                    diagnostics?.MultiSessionStructuralPersistenceUpdated(
+                        persistenceCompleted);
                 }
                 catch (OperationCanceledException) when (
                     persistenceCancellation.IsCancellationRequested)

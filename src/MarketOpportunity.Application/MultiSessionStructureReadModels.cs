@@ -19,8 +19,18 @@ public sealed record MultiSessionHistoricalSessionProjection(
     string HistoricalProvider,
     string HistoricalFeed,
     string HistoricalSourceKind,
-    int PivotCount,
-    long CompactPivotEstimatedBytes);
+    int? PivotCount,
+    long? CompactPivotEstimatedBytes,
+    string? Relationship = null,
+    MultiSessionHistoricalReconstructionStage Stage =
+        MultiSessionHistoricalReconstructionStage.AwaitingSession,
+    MultiSessionHistoricalReconstructionStatus? TerminalStatus = null,
+    string? TerminalReason = null,
+    int? PagesRetrieved = null,
+    long? NormalizedRecordsProcessed = null,
+    int? DuplicateRecordsIgnored = null,
+    bool HasCompletedSummary = false,
+    TimeSpan? ReconstructionElapsed = null);
 
 public sealed record StructuralContextProvenanceReadModel(
     string LiveProvider,
@@ -44,8 +54,27 @@ public sealed record StructuralHistoricalSessionReadModel(
     string HistoricalProvider,
     string HistoricalFeed,
     string HistoricalSourceKind,
-    int PivotCount,
-    long CompactPivotEstimatedBytes);
+    int? PivotCount,
+    long? CompactPivotEstimatedBytes,
+    string? Relationship,
+    MultiSessionHistoricalReconstructionStage Stage,
+    MultiSessionHistoricalReconstructionStatus? TerminalStatus,
+    string? TerminalReason,
+    int? PagesRetrieved,
+    long? NormalizedRecordsProcessed,
+    int? DuplicateRecordsIgnored,
+    bool HasCompletedSummary,
+    TimeSpan? ReconstructionElapsed);
+
+public sealed record StructuralProgressReadModel(
+    MultiSessionHistoricalReconstructionStage CurrentStage,
+    MultiSessionHistoricalReconstructionStage? LastCompletedStage,
+    string? CurrentSessionId,
+    int CompletedSessionCount,
+    bool CrossSessionEvaluationStarted,
+    bool AssessmentProduced,
+    bool PersistenceStarted,
+    bool PersistenceCompleted);
 
 public sealed record StructuralCompletenessReadModel(
     StructuralAssessmentCompleteness? Status,
@@ -126,7 +155,8 @@ public sealed record StructuralContextReadModel(
     IReadOnlyList<StructuralZoneReadModel> ResistanceZones,
     int OmittedSupportZoneCount,
     int OmittedResistanceZoneCount,
-    StructuralContextProvenanceReadModel Provenance);
+    StructuralContextProvenanceReadModel Provenance,
+    StructuralProgressReadModel Progress);
 
 public sealed record StructuralContextSummaryReadModel(
     string Symbol,
@@ -156,7 +186,9 @@ public static class StructuralContextReadModelFactory
         };
 
     public static MultiSessionHistoricalSessionProjection ProjectSession(
-        StructuralSessionSummary summary)
+        StructuralSessionSummary summary,
+        MultiSessionHistoricalSessionReconstructionState? progress = null,
+        string? relationship = null)
     {
         ArgumentNullException.ThrowIfNull(summary);
         var compactPivots = summary.CompactPivots;
@@ -174,8 +206,25 @@ public static class StructuralContextReadModelFactory
             summary.HistoricalProvider,
             summary.HistoricalFeed,
             summary.HistoricalSourceKind,
-            compactPivots?.Pivots.Count ?? summary.ConfirmablePivots.Count,
-            compactPivots?.EstimatedBytes ?? 0);
+            progress?.HasCompletedSummary == false
+                ? null
+                : compactPivots?.Pivots.Count ?? summary.ConfirmablePivots.Count,
+            progress?.HasCompletedSummary == false
+                ? null
+                : compactPivots?.EstimatedBytes ?? 0,
+            relationship ?? progress?.Relationship,
+            progress?.Stage
+                ?? (summary.Completeness == StructuralSessionCompleteness.Available
+                    ? MultiSessionHistoricalReconstructionStage.Completed
+                    : MultiSessionHistoricalReconstructionStage.AwaitingSession),
+            progress?.TerminalStatus,
+            progress?.TerminalReason,
+            progress?.PagesRetrieved,
+            progress?.NormalizedRecordsProcessed,
+            progress?.DuplicateRecordsIgnored,
+            progress?.HasCompletedSummary
+                ?? summary.Completeness == StructuralSessionCompleteness.Available,
+            progress?.Elapsed);
     }
 
     public static StructuralContextReadModel From(
@@ -221,7 +270,8 @@ public static class StructuralContextReadModelFactory
                 outcome.Scope.HistoricalProvider,
                 outcome.Scope.HistoricalFeed,
                 outcome.Scope.HistoricalSourceKind,
-                outcome.CalendarId));
+                outcome.CalendarId),
+            ProjectProgress(outcome));
         return EnsureBounded(mapped);
     }
 
@@ -302,7 +352,16 @@ public static class StructuralContextReadModelFactory
                     item.HistoricalFeed,
                     item.HistoricalSourceKind,
                     item.PivotCount,
-                    item.CompactPivotEstimatedBytes))
+                    item.CompactPivotEstimatedBytes,
+                    item.Relationship,
+                    item.Stage,
+                    item.TerminalStatus,
+                    item.TerminalReason,
+                    item.PagesRetrieved,
+                    item.NormalizedRecordsProcessed,
+                    item.DuplicateRecordsIgnored,
+                    item.HasCompletedSummary,
+                    item.ReconstructionElapsed))
                 .ToArray();
         }
 
@@ -321,10 +380,39 @@ public static class StructuralContextReadModelFactory
                 result.Outcome.Scope.HistoricalProvider,
                 result.Outcome.Scope.HistoricalFeed,
                 result.Outcome.Scope.HistoricalSourceKind,
-                0,
-                0))
+                null,
+                null,
+                $"D-{result.Outcome.HistoricalSessionIds.Count - index}",
+                MultiSessionHistoricalReconstructionStage.AwaitingSession,
+                result.Outcome.Status,
+                result.Outcome.Reason,
+                null,
+                null,
+                null,
+                false,
+                null))
             .ToArray();
     }
+
+    private static StructuralProgressReadModel ProjectProgress(
+        MultiSessionStructuralWarmupOutcome outcome) =>
+        new(
+            outcome.Progress?.CurrentStage
+                ?? (outcome.Status == MultiSessionHistoricalReconstructionStatus.Pending
+                    ? MultiSessionHistoricalReconstructionStage.CalendarResolution
+                    : MultiSessionHistoricalReconstructionStage.Completed),
+            outcome.Progress?.LastCompletedStage,
+            outcome.Progress?.CurrentSessionId,
+            outcome.Progress?.CompletedSessionCount
+                ?? outcome.HistoricalSessions?.Count(item =>
+                    item.HasCompletedSummary
+                    || item.Completeness == StructuralSessionCompleteness.Available)
+                ?? 0,
+            outcome.Progress?.CrossSessionEvaluationStarted ?? false,
+            outcome.Progress?.AssessmentProduced
+                ?? outcome.Status == MultiSessionHistoricalReconstructionStatus.Available,
+            outcome.PersistenceStarted,
+            outcome.PersistenceCompleted);
 
     private static StructuralCompletenessReadModel Completeness(
         MultiSessionStructuralAssessment? assessment,

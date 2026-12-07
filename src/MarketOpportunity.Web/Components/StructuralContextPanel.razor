@@ -7,6 +7,14 @@
             <strong>@StatusLabel(Context.Status)</strong>
             <span> · @Context.Reason</span>
         </p>
+        <p class="muted">
+            Stage: @Context.Progress.CurrentStage
+            · completed sessions: @Context.Progress.CompletedSessionCount
+            @if (Context.Progress.CurrentSessionId is not null)
+            {
+                <span> · current session: @Context.Progress.CurrentSessionId</span>
+            }
+        </p>
 
         @if (Context.Status == MultiSessionHistoricalReconstructionStatus.Pending)
         {
@@ -53,8 +61,17 @@
                                 <li>
                                     <strong>@session.SessionId</strong>
                                     · @session.Completeness
+                                    · @session.Relationship
+                                    · @session.Stage
+                                    @if (session.TerminalStatus is not null)
+                                    {
+                                        <span> · @session.TerminalStatus</span>
+                                    }
                                     · @FormatUtc(session.StartUtc) to @FormatUtc(session.EndUtc)
                                     · high @ExactPrice(session.High) · low @ExactPrice(session.Low)
+                                    · records @CountLabel(session.NormalizedRecordsProcessed)
+                                    · pivots @CountLabel(session.PivotCount)
+                                    · compact @CountLabel(session.CompactPivotEstimatedBytes)
                                     @if (!string.IsNullOrWhiteSpace(session.HistoricalProvider))
                                     {
                                         <span> · @session.HistoricalProvider / @session.HistoricalFeed / @session.HistoricalSourceKind</span>
@@ -105,6 +122,13 @@
                 <p>
                     Calendar: @(Context.Provenance.CalendarId ?? "Unavailable")
                     · completeness: @Context.Completeness.Explanation
+                </p>
+                <p>
+                    Last completed stage: @(Context.Progress.LastCompletedStage?.ToString() ?? "None")
+                    · evaluation started: @Context.Progress.CrossSessionEvaluationStarted
+                    · assessment produced: @Context.Progress.AssessmentProduced
+                    · persistence started/completed:
+                    @Context.Progress.PersistenceStarted / @Context.Progress.PersistenceCompleted
                 </p>
             </details>
 
@@ -219,6 +243,9 @@
         price is { } value
             ? $"${value.ToString("G29", CultureInfo.InvariantCulture)}"
             : "Unavailable";
+
+    private static string CountLabel(long? value) =>
+        value?.ToString(CultureInfo.InvariantCulture) ?? "Unavailable";
 
     private static string FormatUtc(DateTimeOffset? value) =>
         value?.ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss 'UTC'", CultureInfo.InvariantCulture)

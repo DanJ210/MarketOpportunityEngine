@@ -258,9 +258,57 @@ public sealed class LiveValidationDiagnosticsTests
                     "Alpaca",
                     "sip",
                     "historical-rest",
-                    17_000 + index,
-                    6_000_000 + index))
+                    index == 2 ? null : 17_000 + index,
+                    index == 2 ? null : 6_000_000 + index,
+                    $"d-{3 - index}",
+                    index == 2
+                        ? MultiSessionHistoricalReconstructionStage.HistoricalRetrieval
+                        : MultiSessionHistoricalReconstructionStage.Completed,
+                    index == 2
+                        ? MultiSessionHistoricalReconstructionStatus.TimedOut
+                        : null,
+                    index == 2 ? "The exact session retrieval timed out." : null,
+                    index == 2 ? null : 2,
+                    index == 2 ? null : 13,
+                    index == 2 ? null : 2,
+                    index != 2,
+                    TimeSpan.FromMilliseconds(25)))
             .ToArray();
+        var progress = new MultiSessionHistoricalReconstructionProgress(
+            MultiSessionHistoricalReconstructionStage.HistoricalRetrieval,
+            MultiSessionHistoricalReconstructionStage.SessionCompactReduction,
+            "d1",
+            2,
+            false,
+            false,
+            sessions.Select(item =>
+                new MultiSessionHistoricalSessionReconstructionState(
+                    item.SessionId,
+                    item.Relationship!,
+                    item.Stage,
+                    item.TerminalStatus,
+                    item.TerminalReason,
+                    item.PagesRetrieved,
+                    item.NormalizedRecordsProcessed,
+                    item.DuplicateRecordsIgnored,
+                    item.HasCompletedSummary,
+                    item.ReconstructionElapsed)).ToArray());
+        var accounting = new MultiSessionHistoricalReconstructionAccounting(
+            3,
+            3,
+            4,
+            26,
+            4,
+            1,
+            34_001,
+            34_001,
+            34_001,
+            12_000_001,
+            34_007,
+            2,
+            [13, 13],
+            [17_000, 17_001],
+            [6_000_000, 6_000_001]);
 
         diagnostics.MultiSessionStructuralWarmupStarted(pending);
         diagnostics.MultiSessionStructuralWarmupCompleted(
@@ -272,7 +320,9 @@ public sealed class LiveValidationDiagnosticsTests
                     Reason = "The exact bounded multi-session reconstruction timed out.",
                     CalendarId = "alpaca-us-equity-calendar-v2",
                     HistoricalSessionIds = sessionIds,
+                    Accounting = accounting,
                     HistoricalSessions = sessions,
+                    Progress = progress,
                     CompletedAtUtc = Now.AddSeconds(121)
                 }));
 
@@ -293,6 +343,15 @@ public sealed class LiveValidationDiagnosticsTests
         Assert.True(terminal.HistoricalSessions[^1].HasKnownGaps);
         Assert.Equal(17_000, terminal.HistoricalSessions[0].PivotCount);
         Assert.Equal(6_000_000, terminal.HistoricalSessions[0].CompactPivotEstimatedBytes);
+        Assert.Null(terminal.HistoricalSessions[^1].NormalizedRecordsProcessed);
+        Assert.Null(terminal.HistoricalSessions[^1].PivotCount);
+        Assert.Equal("HistoricalRetrieval", terminal.CurrentStage);
+        Assert.Equal("d1", terminal.ActiveHistoricalSessionId);
+        Assert.Equal(2, terminal.CompletedSessionCount);
+        Assert.Equal(26, terminal.NormalizedRecordsRetrieved);
+        Assert.Equal(2, terminal.ReconstructedSessionCount);
+        Assert.Equal(34_001, terminal.AggregatePivotCount);
+        Assert.Equal(12_000_001, terminal.AggregateCompactPivotEstimatedBytes);
 
         var json = JsonSerializer.Serialize(
             diagnostics.Snapshot(),

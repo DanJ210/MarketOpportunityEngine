@@ -99,8 +99,17 @@ public sealed record MultiSessionStructuralSessionDiagnostic(
     string? HistoricalProvider,
     string? HistoricalFeed,
     string? HistoricalSourceKind,
-    int PivotCount,
-    long CompactPivotEstimatedBytes);
+    int? PivotCount,
+    long? CompactPivotEstimatedBytes,
+    string? Relationship = null,
+    string? Stage = null,
+    string? TerminalStatus = null,
+    string? TerminalReason = null,
+    int? PagesRetrieved = null,
+    long? NormalizedRecordsProcessed = null,
+    int? DuplicateRecordsIgnored = null,
+    bool HasCompletedSummary = false,
+    double? ReconstructionElapsedMs = null);
 
 public sealed record MultiSessionStructuralTerminalDiagnostic(
     string Symbol,
@@ -121,7 +130,21 @@ public sealed record MultiSessionStructuralTerminalDiagnostic(
     int ResistanceZoneCount,
     string DefinitionVersion,
     string ScannerConfigurationVersion,
-    IReadOnlyList<MultiSessionStructuralSessionDiagnostic> HistoricalSessions);
+    IReadOnlyList<MultiSessionStructuralSessionDiagnostic> HistoricalSessions,
+    string? CurrentStage = null,
+    string? LastCompletedStage = null,
+    string? ActiveHistoricalSessionId = null,
+    int? CompletedSessionCount = null,
+    bool CrossSessionEvaluationStarted = false,
+    bool AssessmentProduced = false,
+    bool PersistenceStarted = false,
+    bool PersistenceCompleted = false,
+    long? PagesRetrieved = null,
+    long? NormalizedRecordsRetrieved = null,
+    long? DuplicateRecordsIgnored = null,
+    int? ReconstructedSessionCount = null,
+    long? AggregatePivotCount = null,
+    long? AggregateCompactPivotEstimatedBytes = null);
 
 public sealed record MultiSessionStructuralDiagnosticSummary(
     long StartedCount,
@@ -348,6 +371,17 @@ public sealed class LiveValidationDiagnostics : IDisposable
             _session = session;
             _feed = feed;
             _requestedSymbols = symbols.Take(MaximumGroups).Select(SafeText).ToArray();
+        }
+    }
+
+    public void MultiSessionStructuralPersistenceUpdated(
+        MultiSessionStructuralWarmupResult result)
+    {
+        ArgumentNullException.ThrowIfNull(result);
+        lock (_sync)
+        {
+            RetainMultiSessionStructuralTerminalOutcome(
+                CreateMultiSessionStructuralTerminalDiagnostic(result));
         }
     }
 
@@ -749,7 +783,9 @@ public sealed class LiveValidationDiagnostics : IDisposable
             {
                 _maximumMultiSessionSessionsReconstructed = Math.Max(
                     _maximumMultiSessionSessionsReconstructed,
-                    accounting.PivotsProducedPerSession.Count);
+                    outcome.Progress?.CompletedSessionCount
+                        ?? outcome.HistoricalSessions?.Count(item => item.HasCompletedSummary)
+                        ?? accounting.PivotsProducedPerSession.Count);
                 _totalMultiSessionHistoricalRecordsProcessed +=
                     accounting.NormalizedRecordsRetrieved;
                 _maximumPivotsPerSession =
@@ -774,19 +810,25 @@ public sealed class LiveValidationDiagnostics : IDisposable
                     + result.Assessment.ResistanceZones.Count);
             }
 
-            var terminal = CreateMultiSessionStructuralTerminalDiagnostic(result);
-            var key = (terminal.Symbol, terminal.CurrentSessionId);
-            _multiSessionStructuralTerminalOutcomes[key] = terminal;
-            while (_multiSessionStructuralTerminalOutcomes.Count
-                > MaximumMultiSessionStructuralTerminalOutcomes)
-            {
-                var oldest = _multiSessionStructuralTerminalOutcomes
-                    .OrderBy(item => item.Value.CompletedAtUtc)
-                    .ThenBy(item => item.Key.Symbol, StringComparer.Ordinal)
-                    .ThenBy(item => item.Key.SessionId, StringComparer.Ordinal)
-                    .First();
-                _multiSessionStructuralTerminalOutcomes.Remove(oldest.Key);
-            }
+            RetainMultiSessionStructuralTerminalOutcome(
+                CreateMultiSessionStructuralTerminalDiagnostic(result));
+        }
+    }
+
+    private void RetainMultiSessionStructuralTerminalOutcome(
+        MultiSessionStructuralTerminalDiagnostic terminal)
+    {
+        var key = (terminal.Symbol, terminal.CurrentSessionId);
+        _multiSessionStructuralTerminalOutcomes[key] = terminal;
+        while (_multiSessionStructuralTerminalOutcomes.Count
+               > MaximumMultiSessionStructuralTerminalOutcomes)
+        {
+            var oldest = _multiSessionStructuralTerminalOutcomes
+                .OrderBy(item => item.Value.CompletedAtUtc)
+                .ThenBy(item => item.Key.Symbol, StringComparer.Ordinal)
+                .ThenBy(item => item.Key.SessionId, StringComparer.Ordinal)
+                .First();
+            _multiSessionStructuralTerminalOutcomes.Remove(oldest.Key);
         }
     }
 
@@ -835,8 +877,31 @@ public sealed class LiveValidationDiagnostics : IDisposable
                     item.HistoricalFeed,
                     item.HistoricalSourceKind,
                     item.PivotCount,
-                    item.CompactPivotEstimatedBytes))
-                .ToArray());
+                    item.CompactPivotEstimatedBytes,
+                    item.Relationship,
+                    item.Stage.ToString(),
+                    item.TerminalStatus?.ToString(),
+                    item.TerminalReason,
+                    item.PagesRetrieved,
+                    item.NormalizedRecordsProcessed,
+                    item.DuplicateRecordsIgnored,
+                    item.HasCompletedSummary,
+                    item.ReconstructionElapsed?.TotalMilliseconds))
+                .ToArray(),
+            outcome.Progress?.CurrentStage.ToString(),
+            outcome.Progress?.LastCompletedStage?.ToString(),
+            outcome.Progress?.CurrentSessionId,
+            outcome.Progress?.CompletedSessionCount,
+            outcome.Progress?.CrossSessionEvaluationStarted ?? false,
+            outcome.Progress?.AssessmentProduced ?? false,
+            outcome.PersistenceStarted,
+            outcome.PersistenceCompleted,
+            outcome.Accounting?.PagesRetrieved,
+            outcome.Accounting?.NormalizedRecordsRetrieved,
+            outcome.Accounting?.DuplicateRecordsIgnored,
+            outcome.HistoricalSessions?.Count(item => item.HasCompletedSummary),
+            outcome.Accounting?.PivotsProduced,
+            outcome.Accounting?.CompactPivotEstimatedBytes);
     }
 
     public void ProcessingFailed()

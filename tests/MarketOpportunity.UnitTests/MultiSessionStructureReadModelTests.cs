@@ -152,6 +152,82 @@ public sealed class MultiSessionStructureReadModelTests
     }
 
     [Fact]
+    public void Timed_out_result_projects_completed_sessions_without_fabricating_assessment()
+    {
+        var source = CreateResult(
+            MultiSessionStructuralTrendState.Insufficient,
+            MultiSessionHistoricalReconstructionStatus.TimedOut,
+            availableAssessment: false);
+        var historicalSessions = source.Outcome.HistoricalSessions!
+            .Select((item, index) => item with
+            {
+                Completeness = index < 2
+                    ? StructuralSessionCompleteness.Available
+                    : StructuralSessionCompleteness.Insufficient,
+                DeclaresCompleteCoverage = index < 2,
+                Relationship = $"D-{3 - index}",
+                Stage = index < 2
+                    ? MultiSessionHistoricalReconstructionStage.Completed
+                    : MultiSessionHistoricalReconstructionStage.HistoricalRetrieval,
+                TerminalStatus = index == 2
+                    ? MultiSessionHistoricalReconstructionStatus.TimedOut
+                    : null,
+                TerminalReason = index == 2 ? "D-1 retrieval timed out." : null,
+                PagesRetrieved = index < 2 ? 2 : null,
+                NormalizedRecordsProcessed = index < 2 ? 13 : null,
+                DuplicateRecordsIgnored = index < 2 ? 2 : null,
+                PivotCount = index < 2 ? item.PivotCount : null,
+                CompactPivotEstimatedBytes = index < 2
+                    ? item.CompactPivotEstimatedBytes
+                    : null,
+                HasCompletedSummary = index < 2
+            })
+            .ToArray();
+        var progress = new MultiSessionHistoricalReconstructionProgress(
+            MultiSessionHistoricalReconstructionStage.HistoricalRetrieval,
+            MultiSessionHistoricalReconstructionStage.SessionCompactReduction,
+            "D1",
+            2,
+            false,
+            false,
+            historicalSessions.Select(item =>
+                new MultiSessionHistoricalSessionReconstructionState(
+                    item.SessionId,
+                    item.Relationship!,
+                    item.Stage,
+                    item.TerminalStatus,
+                    item.TerminalReason,
+                    item.PagesRetrieved,
+                    item.NormalizedRecordsProcessed,
+                    item.DuplicateRecordsIgnored,
+                    item.HasCompletedSummary,
+                    TimeSpan.FromMilliseconds(5))).ToArray());
+        var result = source with
+        {
+            Outcome = source.Outcome with
+            {
+                HistoricalSessions = historicalSessions,
+                Progress = progress
+            }
+        };
+
+        var readModel = StructuralContextReadModelFactory.From(result);
+
+        Assert.Equal(MultiSessionHistoricalReconstructionStatus.TimedOut, readModel.Status);
+        Assert.Null(readModel.AssessmentId);
+        Assert.Equal(MultiSessionStructuralTrendState.Insufficient, readModel.Trend.State);
+        Assert.Empty(readModel.SupportZones);
+        Assert.Empty(readModel.ResistanceZones);
+        Assert.Equal(2, readModel.Progress.CompletedSessionCount);
+        Assert.Equal("D1", readModel.Progress.CurrentSessionId);
+        Assert.Equal(2, readModel.Completeness.AvailableSessionCount);
+        Assert.Equal(13L, readModel.HistoricalSessions[0].NormalizedRecordsProcessed);
+        Assert.Null(readModel.HistoricalSessions[2].NormalizedRecordsProcessed);
+        Assert.Null(readModel.HistoricalSessions[2].PivotCount);
+        Assert.False(readModel.HistoricalSessions[2].HasCompletedSummary);
+    }
+
+    [Fact]
     public void Oversized_representative_projection_is_reduced_deterministically()
     {
         var result = CreateResult(

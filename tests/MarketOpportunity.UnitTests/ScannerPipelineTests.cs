@@ -632,6 +632,8 @@ public sealed class ScannerPipelineTests
                 MultiSessionHistoricalReconstructionStatus.Available,
                 current.Outcome.Status);
             Assert.NotNull(current.Assessment);
+            Assert.True(current.Outcome.PersistenceStarted);
+            Assert.True(current.Outcome.PersistenceCompleted);
             Assert.Equal(
                 current.Assessment.Id,
                 structuralStore.Results.Single().Assessment!.Id);
@@ -641,6 +643,53 @@ public sealed class ScannerPipelineTests
             await cancellation.CancelAsync();
             await run.WaitAsync(TimeSpan.FromSeconds(5));
         }
+    }
+
+    [Fact]
+    public async Task Multi_session_persistence_failure_preserves_completed_assessment_evidence()
+    {
+        var events = CreateSession(
+            "MOE",
+            "structural-persistence-failure",
+            DateTimeOffset.UtcNow,
+            100m);
+        var prior = new ControlledWarmupProvider((symbol, sessionId, _, _) =>
+            Task.FromResult(UnavailableWarmup(symbol, sessionId)));
+        var structural = new ControlledMultiSessionProvider((_, _, _, _) =>
+            Task.FromResult(AvailableStructuralResult(
+                "MOE",
+                "structural-persistence-failure",
+                events.Max(item => item.EventTimeUtc))));
+        var store = new FailingMultiSessionStructureStore();
+        var state = new ScannerState();
+        using var cancellation = new CancellationTokenSource();
+        var pipeline = new ScannerPipeline(
+            new PausingLiveSource(events),
+            new RecordingStore(),
+            state,
+            new ScannerConfiguration(),
+            new FeatureCalculator(),
+            new MomentumContinuationDetector(),
+            TimeProvider.System,
+            priorSessionContextProvider: prior,
+            multiSessionContextProvider: structural,
+            multiSessionStructureStore: store);
+
+        var run = pipeline.RunAsync(cancellation.Token);
+        var failure = await Assert.ThrowsAsync<ScannerPersistenceException>(
+            async () => await run.WaitAsync(TimeSpan.FromSeconds(5)));
+
+        Assert.Contains("Multi-session structural persistence failed", failure.Message);
+        var current = Assert.Single(state.Read().StructuralContexts);
+        Assert.Equal(MultiSessionHistoricalReconstructionStatus.Available, current.Outcome.Status);
+        Assert.NotNull(current.Assessment);
+        Assert.True(current.Outcome.PersistenceStarted);
+        Assert.False(current.Outcome.PersistenceCompleted);
+        Assert.Equal(3, current.Outcome.Progress?.CompletedSessionCount);
+        Assert.All(
+            current.Outcome.HistoricalSessions!,
+            item => Assert.True(item.HasCompletedSummary));
+        Assert.True(store.FailureObserved);
     }
 
     [Fact]
@@ -875,6 +924,53 @@ public sealed class ScannerPipelineTests
             [],
             0,
             0);
+        var sessions = historicalSessionIds
+            .Select((historicalSessionId, index) =>
+                new MultiSessionHistoricalSessionProjection(
+                    historicalSessionId,
+                    index == 0 ? null : historicalSessionIds[index - 1],
+                    asOfUtc.AddDays(index - 3),
+                    asOfUtc.AddDays(index - 3).AddHours(6.5),
+                    StructuralSessionCompleteness.Available,
+                    true,
+                    false,
+                    100m + index,
+                    90m + index,
+                    asOfUtc.AddDays(index - 3).AddHours(6.5),
+                    "Alpaca",
+                    "sip",
+                    "historical-rest",
+                    3,
+                    3_072,
+                    $"D-{3 - index}",
+                    MultiSessionHistoricalReconstructionStage.Completed,
+                    null,
+                    null,
+                    2,
+                    13,
+                    0,
+                    true,
+                    TimeSpan.FromMilliseconds(1)))
+            .ToArray();
+        var progress = new MultiSessionHistoricalReconstructionProgress(
+            MultiSessionHistoricalReconstructionStage.Completed,
+            MultiSessionHistoricalReconstructionStage.CrossSessionEvaluation,
+            null,
+            3,
+            true,
+            true,
+            sessions.Select(item =>
+                new MultiSessionHistoricalSessionReconstructionState(
+                    item.SessionId,
+                    item.Relationship!,
+                    item.Stage,
+                    null,
+                    null,
+                    item.PagesRetrieved,
+                    item.NormalizedRecordsProcessed,
+                    item.DuplicateRecordsIgnored,
+                    true,
+                    item.ReconstructionElapsed)).ToArray());
         return new MultiSessionStructuralWarmupResult(
             assessment,
             new MultiSessionStructuralWarmupOutcome(
@@ -894,7 +990,9 @@ public sealed class ScannerPipelineTests
                 historicalSessionIds,
                 null,
                 startedAt,
-                DateTimeOffset.UtcNow));
+                DateTimeOffset.UtcNow,
+                sessions,
+                progress));
     }
 
     private static void AssertAnalysis(
@@ -1064,6 +1162,20 @@ public sealed class ScannerPipelineTests
         {
             Results.Add(result);
             return Task.CompletedTask;
+        }
+    }
+
+    private sealed class FailingMultiSessionStructureStore
+        : IMultiSessionStructureStore
+    {
+        public bool FailureObserved { get; private set; }
+
+        public Task PersistAsync(
+            MultiSessionStructuralWarmupResult result,
+            CancellationToken cancellationToken)
+        {
+            FailureObserved = true;
+            throw new IOException("Controlled structural persistence failure.");
         }
     }
 

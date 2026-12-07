@@ -231,7 +231,10 @@ public sealed record MultiSessionStructuralWarmupOutcome(
     MultiSessionHistoricalReconstructionAccounting? Accounting,
     DateTimeOffset StartedAtUtc,
     DateTimeOffset CompletedAtUtc,
-    IReadOnlyList<MultiSessionHistoricalSessionProjection>? HistoricalSessions = null);
+    IReadOnlyList<MultiSessionHistoricalSessionProjection>? HistoricalSessions = null,
+    MultiSessionHistoricalReconstructionProgress? Progress = null,
+    bool PersistenceStarted = false,
+    bool PersistenceCompleted = false);
 
 public sealed record MultiSessionStructuralWarmupResult(
     MultiSessionStructuralAssessment? Assessment,
@@ -458,7 +461,9 @@ public sealed class MultiSessionStructuralContextProvider(
                 ReconstructionSessionIds(prior),
                 null,
                 startedAt,
-                _timeProvider.GetUtcNow());
+                _timeProvider.GetUtcNow(),
+                SharedD1Projection(prior),
+                SharedD1Progress(prior));
         }
         catch (Exception exception) when (
             exception is ArgumentException or InvalidOperationException or InvalidDataException)
@@ -471,7 +476,9 @@ public sealed class MultiSessionStructuralContextProvider(
                 ReconstructionSessionIds(prior),
                 null,
                 startedAt,
-                _timeProvider.GetUtcNow());
+                _timeProvider.GetUtcNow(),
+                SharedD1Projection(prior),
+                SharedD1Progress(prior));
         }
 
         var completedAt = _timeProvider.GetUtcNow();
@@ -493,8 +500,21 @@ public sealed class MultiSessionStructuralContextProvider(
                 startedAt,
                 completedAt,
                 reconstruction.Sessions
-                    .Select(StructuralContextReadModelFactory.ProjectSession)
-                    .ToArray()));
+                    .Select((summary, index) =>
+                        StructuralContextReadModelFactory.ProjectSession(
+                            summary,
+                            reconstruction.Progress.Sessions
+                                .FirstOrDefault(item =>
+                                    item.SessionId.Equals(
+                                        summary.SessionId,
+                                        StringComparison.Ordinal)),
+                            reconstruction.Progress.Sessions.FirstOrDefault(item =>
+                                item.SessionId.Equals(
+                                    summary.SessionId,
+                                    StringComparison.Ordinal))?.Relationship
+                            ?? $"D-{reconstruction.Sessions.Count - index}"))
+                    .ToArray(),
+                reconstruction.Progress));
     }
 
     private static MultiSessionHistoricalReconstructionStatus MapPriorStatus(
@@ -519,6 +539,57 @@ public sealed class MultiSessionStructuralContextProvider(
 
     private static IReadOnlyList<string> ReconstructionSessionIds(PriorSessionWarmupResult prior) =>
         prior.Outcome.Scope.PriorSessionId is { } sessionId ? [sessionId] : [];
+
+    private static IReadOnlyList<MultiSessionHistoricalSessionProjection>? SharedD1Projection(
+        PriorSessionWarmupResult prior)
+    {
+        if (prior.ImmediatePriorStructuralEvidence is not { } evidence)
+        {
+            return null;
+        }
+
+        var summary = evidence.ToSummary(
+            evidence.Symbol,
+            previousSessionId: null);
+        return
+        [
+            StructuralContextReadModelFactory.ProjectSession(
+                summary,
+                SharedD1State(evidence))
+        ];
+    }
+
+    private static MultiSessionHistoricalReconstructionProgress? SharedD1Progress(
+        PriorSessionWarmupResult prior)
+    {
+        if (prior.ImmediatePriorStructuralEvidence is not { } evidence)
+        {
+            return null;
+        }
+
+        return new MultiSessionHistoricalReconstructionProgress(
+            MultiSessionHistoricalReconstructionStage.AwaitingSession,
+            MultiSessionHistoricalReconstructionStage.SessionCompactReduction,
+            null,
+            1,
+            false,
+            false,
+            [SharedD1State(evidence)]);
+    }
+
+    private static MultiSessionHistoricalSessionReconstructionState SharedD1State(
+        ImmediatePriorStructuralEvidence evidence) =>
+        new(
+            evidence.Session.SessionId,
+            "D-1",
+            MultiSessionHistoricalReconstructionStage.Completed,
+            null,
+            null,
+            evidence.PagesRetrieved,
+            evidence.NormalizedRecordsProcessed,
+            evidence.DuplicateRecordsIgnored,
+            true,
+            null);
 
     private static MultiSessionStructuralWarmupScope CreateScope(
         WarmupKey key,
@@ -548,7 +619,9 @@ public sealed class MultiSessionStructuralContextProvider(
         IReadOnlyList<string> historicalSessionIds,
         MultiSessionHistoricalReconstructionAccounting? accounting,
         DateTimeOffset startedAtUtc,
-        DateTimeOffset completedAtUtc) =>
+        DateTimeOffset completedAtUtc,
+        IReadOnlyList<MultiSessionHistoricalSessionProjection>? historicalSessions = null,
+        MultiSessionHistoricalReconstructionProgress? progress = null) =>
         new(
             null,
             new MultiSessionStructuralWarmupOutcome(
@@ -559,7 +632,9 @@ public sealed class MultiSessionStructuralContextProvider(
                 historicalSessionIds,
                 accounting,
                 startedAtUtc,
-                completedAtUtc));
+                completedAtUtc,
+                historicalSessions,
+                progress));
 
     private void CancelObsolete(WarmupKey active)
     {
