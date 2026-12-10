@@ -258,8 +258,24 @@ public sealed class LiveValidationDiagnosticsTests
                     "Alpaca",
                     "sip",
                     "historical-rest",
-                    17_000 + index,
-                    6_000_000 + index))
+                    index == 2 ? null : 17_000 + index,
+                    index == 2 ? null : 6_000_000 + index,
+                    $"D-{3 - index}",
+                    index == 2
+                        ? MultiSessionHistoricalReconstructionStage.HistoricalRetrieval
+                        : MultiSessionHistoricalReconstructionStage.Completed,
+                    index == 2
+                        ? MultiSessionHistoricalReconstructionStage.SessionCompactReduction
+                        : MultiSessionHistoricalReconstructionStage.SessionCompactReduction,
+                    index == 2
+                        ? MultiSessionHistoricalReconstructionStatus.TimedOut
+                        : MultiSessionHistoricalReconstructionStatus.Available,
+                    index == 2 ? "Current session timed out." : null,
+                    index == 2 ? null : 2,
+                    index == 2 ? null : 13,
+                    index == 2 ? null : 2,
+                    index == 2 ? null : 10,
+                    index != 2))
             .ToArray();
 
         diagnostics.MultiSessionStructuralWarmupStarted(pending);
@@ -273,7 +289,33 @@ public sealed class LiveValidationDiagnosticsTests
                     CalendarId = "alpaca-us-equity-calendar-v2",
                     HistoricalSessionIds = sessionIds,
                     HistoricalSessions = sessions,
-                    CompletedAtUtc = Now.AddSeconds(121)
+                    CompletedAtUtc = Now.AddSeconds(121),
+                    Progress = new MultiSessionHistoricalReconstructionProgress(
+                        MultiSessionHistoricalReconstructionStage.HistoricalRetrieval,
+                        MultiSessionHistoricalReconstructionStage.SessionCompactReduction,
+                        "D-1",
+                        "d1",
+                        2,
+                        false,
+                        false,
+                        false,
+                        false),
+                    Accounting = new MultiSessionHistoricalReconstructionAccounting(
+                        3,
+                        3,
+                        4,
+                        26,
+                        4,
+                        1,
+                        34_001,
+                        34_001,
+                        34_001,
+                        12_000_001,
+                        34_007,
+                        2,
+                        [13, 13],
+                        [17_000, 17_001],
+                        [6_000_000, 6_000_001])
                 }));
 
         var terminal = Assert.Single(
@@ -293,6 +335,21 @@ public sealed class LiveValidationDiagnosticsTests
         Assert.True(terminal.HistoricalSessions[^1].HasKnownGaps);
         Assert.Equal(17_000, terminal.HistoricalSessions[0].PivotCount);
         Assert.Equal(6_000_000, terminal.HistoricalSessions[0].CompactPivotEstimatedBytes);
+        Assert.Equal("HistoricalRetrieval", terminal.CurrentStage);
+        Assert.Equal("SessionCompactReduction", terminal.LastCompletedStage);
+        Assert.Equal("D-1", terminal.CurrentSessionRelationship);
+        Assert.Equal(2, terminal.CompletedSessionCount);
+        Assert.False(terminal.AssessmentProduced);
+        Assert.Equal(26, terminal.TotalHistoricalRecordsProcessed);
+        Assert.Equal(2, terminal.ReconstructedSessionCount);
+        Assert.Equal(34_001, terminal.TotalPivotsProduced);
+        Assert.Equal(12_000_001, terminal.TotalCompactPivotBytes);
+        Assert.True(terminal.HistoricalSessions[0].CompletedSummaryExists);
+        Assert.False(terminal.HistoricalSessions[^1].CompletedSummaryExists);
+        Assert.Null(terminal.HistoricalSessions[^1].PivotCount);
+        Assert.Null(terminal.HistoricalSessions[^1].CompactPivotEstimatedBytes);
+        Assert.Equal("TimedOut", terminal.HistoricalSessions[^1].TerminalStatus);
+        Assert.Null(terminal.HistoricalSessions[^1].RecordsProcessed);
 
         var json = JsonSerializer.Serialize(
             diagnostics.Snapshot(),

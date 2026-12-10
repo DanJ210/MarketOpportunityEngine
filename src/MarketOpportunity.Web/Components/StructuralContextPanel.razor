@@ -41,6 +41,11 @@
                         @Context.Completeness.AvailableSessionCount of
                         @Context.Completeness.RequiredSessionCount required sessions complete.
                     </p>
+                    <p class="muted">
+                        Stage: @Context.Progress.CurrentStage
+                        · last completed: @(Context.Progress.LastCompletedStage?.ToString() ?? "None")
+                        · completed sessions: @Context.Progress.CompletedSessionCount
+                    </p>
                     @if (Context.HistoricalSessions.Count == 0)
                     {
                         <p>Historical session evidence is not yet available.</p>
@@ -52,9 +57,15 @@
                             {
                                 <li>
                                     <strong>@session.SessionId</strong>
+                                    · @(session.Relationship ?? "Historical session")
                                     · @session.Completeness
                                     · @FormatUtc(session.StartUtc) to @FormatUtc(session.EndUtc)
                                     · high @ExactPrice(session.High) · low @ExactPrice(session.Low)
+                                    · stage @(session.Stage?.ToString() ?? "Unavailable")
+                                    · pages @(session.PagesProcessed?.ToString() ?? "Unknown")
+                                    · records @(session.RecordsProcessed?.ToString() ?? "Unknown")
+                                    · pivots @(session.PivotCount?.ToString() ?? "Unknown")
+                                    · compact bytes @(session.CompactPivotEstimatedBytes?.ToString() ?? "Unknown")
                                     @if (!string.IsNullOrWhiteSpace(session.HistoricalProvider))
                                     {
                                         <span> · @session.HistoricalProvider / @session.HistoricalFeed / @session.HistoricalSourceKind</span>

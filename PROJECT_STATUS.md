@@ -1,8 +1,8 @@
 # Current Project Status
 
-**Current checkpoint:** All-symbol live throughput hardening: COMPLETE. MarketSituation correction is COMPLETE; A.2.6 Batch 4 is COMPLETE and Batch 5 remains PARTIAL pending a successful production-path A.2.6 observation.
-**A.2.6 Structural Significance + Multi-Session Trend Context:** IN PROGRESS / BATCH 5 PARTIAL
-**Updated:** 2026-12-04
+**Current checkpoint:** All-symbol live throughput hardening: COMPLETE. MarketSituation correction is COMPLETE; A.2.6 Batches 1-4 are COMPLETE and Batch 5 is BLOCKED pending a meaningful regular-session rerun.
+**A.2.6 Structural Significance + Multi-Session Trend Context:** IN PROGRESS / BATCH 5 BLOCKED
+**Updated:** 2026-12-09
 
 ## Milestones
 
@@ -38,7 +38,7 @@
 - **Batch 2 - Bounded Multi-Session Historical Reconstruction:** COMPLETE (offline compact/equivalence closeout)
 - **Batch 3 - Production Pipeline + Immutable Persistence:** COMPLETE
 - **Batch 4 - API + Blazor + Compatibility:** COMPLETE
-- **Batch 5 - Final Validation + Documentation/Checkpoint Closeout:** IN PROGRESS / PARTIAL
+- **Batch 5 - Final Validation + Documentation/Checkpoint Closeout:** IN PROGRESS / BLOCKED — LIVE RERUN REQUIRED
 
 **Corrective internal batch status:**
 
@@ -48,7 +48,7 @@
 - **Correction Batch 4 - Operational Hardening + Launcher/Host Consequences:** COMPLETE
 - **Correction Batch 5 - Sustained Host + Bounded Live Validation/Final Closeout:** COMPLETE
 
-**Immediate next task:** Establish an A.2.6 live Available production-path result or another exact, justified terminal result during an approved bounded provider rerun. Bounded terminal diagnostics now retain the exact status/reason and D-1/D-2/D-3 scope; the next meaningful regular session must exercise them. Proposed Structural Decision Context UX is documented in ADR-014 but is not implemented or authorized as a checkpoint yet.
+**Immediate next task:** Rerun A.2.6 during the next meaningful regular-session window to distinguish the exact terminal stage with the implemented completed-evidence preservation. Do not change the 120-second reconstruction timeout, analytical rules, queue, SQL, provider, or concurrency settings. Proposed Structural Decision Context UX is documented in ADR-014 but is not implemented or authorized as a checkpoint yet.
 
 ## Current state
 
@@ -104,7 +104,9 @@ The scanner does not know the user's actual holdings; readiness states describe 
 
 **A.2.6 Batch 4: COMPLETE (presentation/read-model only).** Focused read-model and hosted API/Blazor coverage passed **26/26**, including lifecycle/trend explanations, exact decimal/provenance/evidence times, chronological sessions, no-opportunity access, Pending/failure states, opportunity compatibility, evidence expansion, support/resistance zone variants, and a 100,000-pivot internal input. The small structural response measured **3,781 bytes** and the 100,000-pivot response **3,808 bytes** under the 32 KiB bound; the Blazor panel rendered only bounded zones/representatives. The full offline suite passed **591/591**, full guarded integrations **77/77**, and build **0 warnings/errors**. No SQL schema, provider run, API recomputation/provider call, raw pivot exposure, analytical definition, trading behavior, or scanner configuration changed.
 
-**A.2.6 Batch 5 final validation: PARTIAL.** Final focused coverage passed **111/111**, hosted structural API/Blazor coverage passed **29/29**, guarded `DB_NAME()` preflight passed **1/1**, A.2.6 migration/persistence passed **3/3**, full guarded integrations passed **78/78**, full offline units passed **595/595**, launcher interception passed **23/23**, and build passed with **0 warnings/errors**. The 2026-12-04 bounded AAPL IEX run reconciled **21,159/21,159** produced/accepted/dequeued/analyzed/persisted events, recorded zero processing/persistence failures, completed drain with zero remaining work, exited 0, and passed launcher evidence. It processed **1,904,894** historical records across three reconstructed sessions, retained at most one raw session, and stayed bounded at an **893-byte** final assessment. A.2.6 nevertheless ended non-Available with zero zones; the original aggregate did not retain the terminal status/reason or exact D-1/D-2/D-3 identifiers. Bounded terminal diagnostics were subsequently added to retain status, reason, calendar/session chain, per-session completeness/provenance, accounting, trend, and zone counts for up to 32 completed scopes; focused coverage passed **29/29**. A second diagnostic rerun after market close produced no active scanner scope and was not counted. The next meaningful regular-session rerun must capture the new terminal record before Batch 5 can close.
+**A.2.6 2026-12-04 live gate remained unresolved despite passing offline/hosted validation.** Final focused coverage passed **111/111**, hosted structural API/Blazor coverage passed **29/29**, guarded `DB_NAME()` preflight passed **1/1**, A.2.6 migration/persistence passed **3/3**, full guarded integrations passed **78/78**, full offline units passed **595/595**, launcher interception passed **23/23**, and build passed with **0 warnings/errors**. The bounded AAPL IEX run reconciled **21,159/21,159** produced/accepted/dequeued/analyzed/persisted events, recorded zero processing/persistence failures, completed drain with zero remaining work, exited 0, and passed launcher evidence. It processed **1,904,894** historical records across three reconstructed sessions, retained at most one raw session, and stayed bounded at an **893-byte** final assessment. A.2.6 nevertheless ended non-Available with zero zones; the original aggregate did not retain the terminal status/reason or exact D-1/D-2/D-3 identifiers. A second diagnostic rerun after market close produced no active scanner scope and was not counted. The later 2026-12-09 terminal-state correction is documented below.
+
+**A.2.6 Batch 5 terminal-state correction: IMPLEMENTED; batch remains BLOCKED.** The meaningful regular-session AAPL rerun classified as product defect retained A.2.5 D-1 as `CompleteUsable` / `Available` and aggregate evidence of **three reconstructed sessions / 1,844,727 records**, but terminal A.2.6 `TimedOut` replaced D-2/D-3 completed facts with pending placeholders. The 2026-12-09 correction preserves completed D-3/D-2/D-1 summaries, per-session IDs/provenance/completeness/coverage/gaps/pages/records/duplicates/pivots/bytes, unfinished-session progress as unknown rather than false zero, bounded stage/cause state, and first-terminal-cause ownership. The reconstructor-owned 120-second clock remains unchanged and covers A.2.6 calendar resolution, D-2/D-3 retrieval/reconstruction/reduction, and cross-session evaluation after A.2.5 D-1 and the shared concurrency lease; it does not cover A.2.5 D-1 work, later persistence, or API/Blazor projection. Focused reconstruction coverage **40/40**, focused diagnostics/read-model/pipeline coverage **27/27**, hosted structural API/Blazor **29/29**, full offline units **604/604**, and non-SQL hosted/offline integrations **47/47** pass. No live provider rerun or SQL change was performed; the 32 SQL-dependent integration cases stopped at the required dedicated-connection guard. A.2.6 remains IN PROGRESS / Batch 5 BLOCKED until the next regular-session rerun proves the corrected terminal diagnostics.
 
 The pre-correction 2026-12-04 all-symbol size-bound defect is corrected offline and remains excluded from the latest passing results: the old run exceeded the 32 KiB presentation and 16 KiB SQL envelopes. The IEX launcher default was also corrected from 3,600 to the documented 1,800 seconds; this was a diagnostic/validation-default correction, not an analytical or queue-policy change.
 
@@ -160,8 +162,8 @@ The approved implementation is divided into four batches, all COMPLETE: **Batch 
 
 **A.2.5 Batches 1-4: COMPLETE.** Historical contracts and bounded Alpaca SIP infrastructure are implemented, approved results reconstruct into the existing prior-context contract, and production live Alpaca warm-up is integrated before first eligible symbol/session analysis. Final offline, hosted, and guarded provider evidence is recorded above.
 
-**Immediate next task:** Resume the authorized A.2.6 Batch 5 live closeout during a meaningful regular-session window and retain the exact terminal status/reason plus D-1/D-2/D-3 scope. Do not tune analytical, queue, timeout, or persistence behavior to force success. Corrective Batch 5, prior bounded live validation, and A.2.6 Batches 1-4 remain complete.
+**Immediate next task:** During the next meaningful regular-session window, rerun only the approved bounded A.2.6 closeout and inspect the corrected per-session/stage diagnostics. Do not tune analytical, queue, timeout, SQL, provider, or persistence behavior to force success. Corrective Batch 5, prior bounded live validation, and A.2.6 Batches 1-4 remain complete.
 
-**Current blockers:** A.2.6 Batch 5 is PARTIAL. Offline, SQL, hosted, launcher, and build gates pass, and bounded terminal diagnostics are now available, but the 2026-12-04 live AAPL run ended A.2.6 non-Available without exact terminal evidence. A meaningful regular-session rerun is required; the market is closed at this checkpoint. The configured-universe infrastructure result also remains delayed-mode evidence, not zero-lag market-day proof.
+**Current blockers:** A.2.6 Batch 5 is BLOCKED / LIVE RERUN REQUIRED. The completed-state preservation correction passes offline and hosted deterministic validation, but the last regular-session run still classified PATH 4B — PRODUCT DEFECT and no corrected live run has occurred. The configured-universe infrastructure result also remains delayed-mode evidence, not zero-lag market-day proof.
 
 Live-gap recovery, outcome tracking, backtesting, ML/ONNX inference, broker integration, and order execution remain outside approved scope. See the [product roadmap](./PRODUCT_ROADMAP.md) for durable direction and boundaries.

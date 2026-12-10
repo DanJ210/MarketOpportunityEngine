@@ -101,6 +101,85 @@ public sealed class MultiSessionStructureReadModelTests
     }
 
     [Fact]
+    public void Timed_out_projection_preserves_completed_sessions_and_unknown_unfinished_accounting()
+    {
+        var source = CreateResult(
+            MultiSessionStructuralTrendState.Insufficient,
+            MultiSessionHistoricalReconstructionStatus.TimedOut,
+            availableAssessment: false);
+        var sessions = source.Outcome.HistoricalSessions!
+            .Select((session, index) =>
+                index < 2
+                    ? session with
+                    {
+                        Relationship = $"D-{3 - index}",
+                        Stage = MultiSessionHistoricalReconstructionStage.Completed,
+                        LastCompletedStage =
+                            MultiSessionHistoricalReconstructionStage.SessionCompactReduction,
+                        TerminalStatus =
+                            MultiSessionHistoricalReconstructionStatus.Available,
+                        Completeness = StructuralSessionCompleteness.Available,
+                        DeclaresCompleteCoverage = true,
+                        HasKnownGaps = false,
+                        PagesProcessed = 2,
+                        RecordsProcessed = 13,
+                        DuplicateRecordsIgnored = 2,
+                        CompletedSummaryExists = true
+                    }
+                    : session with
+                    {
+                        Relationship = "D-1",
+                        Stage = MultiSessionHistoricalReconstructionStage.HistoricalRetrieval,
+                        LastCompletedStage =
+                            MultiSessionHistoricalReconstructionStage.SessionCompactReduction,
+                        TerminalStatus =
+                            MultiSessionHistoricalReconstructionStatus.TimedOut,
+                        TerminalReason = "D-1 retrieval timed out.",
+                        PivotCount = null,
+                        CompactPivotEstimatedBytes = null,
+                        PagesProcessed = null,
+                        RecordsProcessed = null,
+                        DuplicateRecordsIgnored = null,
+                        CompletedSummaryExists = false
+                    })
+            .ToArray();
+        var result = source with
+        {
+            Outcome = source.Outcome with
+            {
+                HistoricalSessions = sessions,
+                Progress = new MultiSessionHistoricalReconstructionProgress(
+                    MultiSessionHistoricalReconstructionStage.HistoricalRetrieval,
+                    MultiSessionHistoricalReconstructionStage.SessionCompactReduction,
+                    "D-1",
+                    "D1",
+                    2,
+                    false,
+                    false,
+                    false,
+                    false)
+            }
+        };
+
+        var readModel = StructuralContextReadModelFactory.From(result);
+
+        Assert.Equal(MultiSessionHistoricalReconstructionStatus.TimedOut, readModel.Status);
+        Assert.Equal(
+            MultiSessionHistoricalReconstructionStage.HistoricalRetrieval,
+            readModel.Progress.CurrentStage);
+        Assert.Equal(2, readModel.Progress.CompletedSessionCount);
+        Assert.Equal(["D3", "D2", "D1"], readModel.HistoricalSessions.Select(item => item.SessionId));
+        Assert.Equal(13, readModel.HistoricalSessions[0].RecordsProcessed);
+        Assert.Null(readModel.HistoricalSessions[^1].RecordsProcessed);
+        Assert.Null(readModel.HistoricalSessions[^1].PivotCount);
+        Assert.Null(readModel.HistoricalSessions[^1].CompactPivotEstimatedBytes);
+        Assert.False(readModel.HistoricalSessions[^1].CompletedSummaryExists);
+        Assert.Empty(readModel.SupportZones);
+        Assert.Empty(readModel.ResistanceZones);
+        Assert.Equal(MultiSessionStructuralTrendState.Insufficient, readModel.Trend.State);
+    }
+
+    [Fact]
     public void One_hundred_thousand_internal_pivots_do_not_change_the_bounded_read_model_shape()
     {
         var compact = new CompactStructuralPivotSet(

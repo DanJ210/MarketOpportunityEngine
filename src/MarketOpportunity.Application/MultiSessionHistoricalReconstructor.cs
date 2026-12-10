@@ -21,6 +21,46 @@ public enum MultiSessionHistoricalReconstructionStatus
     ReconstructionFailure
 }
 
+public enum MultiSessionHistoricalReconstructionStage
+{
+    Pending,
+    CalendarResolution,
+    AwaitingSession,
+    HistoricalRetrieval,
+    SessionReconstruction,
+    SessionCompactReduction,
+    CrossSessionEvaluation,
+    Persistence,
+    Completed
+}
+
+public sealed record MultiSessionHistoricalReconstructionProgress(
+    MultiSessionHistoricalReconstructionStage CurrentStage,
+    MultiSessionHistoricalReconstructionStage? LastCompletedStage,
+    string? CurrentSessionRelationship,
+    string? CurrentSessionId,
+    int CompletedSessionCount,
+    bool CrossSessionEvaluationStarted,
+    bool AssessmentProduced,
+    bool PersistenceStarted,
+    bool PersistenceCompleted,
+    string? PersistenceFailureCode = null);
+
+public sealed record MultiSessionHistoricalSessionProgress(
+    string Relationship,
+    string SessionId,
+    MultiSessionHistoricalReconstructionStage Stage,
+    MultiSessionHistoricalReconstructionStage? LastCompletedStage,
+    MultiSessionHistoricalReconstructionStatus TerminalStatus,
+    string? TerminalReason,
+    int? PagesProcessed,
+    long? RecordsProcessed,
+    int? DuplicateRecordsIgnored,
+    int? PivotsProduced,
+    long? CompactPivotEstimatedBytes,
+    double? ElapsedMilliseconds,
+    bool CompletedSummaryExists);
+
 public sealed record MultiSessionHistoricalReconstructionOptions(
     int TimeoutSeconds = 120,
     int MaximumPagesPerSession = 100,
@@ -69,7 +109,9 @@ public sealed record MultiSessionHistoricalReconstructionResult(
     string? CalendarId,
     IReadOnlyList<StructuralSessionSummary> Sessions,
     MultiSessionStructuralAssessment? Assessment,
-    MultiSessionHistoricalReconstructionAccounting Accounting);
+    MultiSessionHistoricalReconstructionAccounting Accounting,
+    MultiSessionHistoricalReconstructionProgress Progress,
+    IReadOnlyList<MultiSessionHistoricalSessionProgress> SessionProgress);
 
 public sealed class MultiSessionHistoricalReconstructor
 {
@@ -81,6 +123,11 @@ public sealed class MultiSessionHistoricalReconstructor
     private readonly ScannerConfiguration _configuration;
     private readonly MultiSessionHistoricalReconstructionOptions _options;
     private readonly TimeProvider _timeProvider;
+    private readonly Func<
+        StructuralAssessmentInput,
+        ScannerConfiguration,
+        CancellationToken,
+        MultiSessionStructuralAssessment>? _evaluate;
 
     public MultiSessionHistoricalReconstructor(
         IMarketSessionCalendar calendar,
@@ -90,7 +137,12 @@ public sealed class MultiSessionHistoricalReconstructor
         HistoricalReconstructionRequirements requirements,
         ScannerConfiguration configuration,
         MultiSessionHistoricalReconstructionOptions? options = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        Func<
+            StructuralAssessmentInput,
+            ScannerConfiguration,
+            CancellationToken,
+            MultiSessionStructuralAssessment>? evaluate = null)
     {
         _calendar = calendar ?? throw new ArgumentNullException(nameof(calendar));
         _historicalSource = historicalSource ?? throw new ArgumentNullException(nameof(historicalSource));
@@ -116,6 +168,7 @@ public sealed class MultiSessionHistoricalReconstructor
         _options = options ?? new MultiSessionHistoricalReconstructionOptions();
         _options.Validate();
         _timeProvider = timeProvider ?? TimeProvider.System;
+        _evaluate = evaluate;
     }
 
     public async Task<MultiSessionHistoricalReconstructionResult> ReconstructAsync(
@@ -160,10 +213,16 @@ public sealed class MultiSessionHistoricalReconstructor
         ArgumentException.ThrowIfNullOrWhiteSpace(symbol);
         ArgumentException.ThrowIfNullOrWhiteSpace(currentSessionId);
         symbol = symbol.Trim().ToUpperInvariant();
-        var accounting = new AccountingBuilder();
+        var accounting = new AccountingBuilder(_timeProvider);
         var knownSessions = new List<MarketSessionDefinition>();
+        var scope = new ReconstructionScopeState();
         string? calendarId = null;
         using var timeout = new CancellationTokenSource(_options.Timeout, _timeProvider);
+        var terminalCause = 0;
+        using var callerCancellationRegistration = cancellationToken.Register(
+            () => Interlocked.CompareExchange(ref terminalCause, 1, 0));
+        using var timeoutRegistration = timeout.Token.Register(
+            () => Interlocked.CompareExchange(ref terminalCause, 2, 0));
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(
             cancellationToken,
             timeout.Token);
@@ -177,6 +236,7 @@ public sealed class MultiSessionHistoricalReconstructor
             {
                 accounting.AddSharedSession(immediatePrior, seedSummary);
             }
+            scope.SetStage(MultiSessionHistoricalReconstructionStage.CalendarResolution);
             var horizon = await ResolveHorizonAsync(
                 symbol,
                 currentSessionId,
@@ -201,8 +261,10 @@ public sealed class MultiSessionHistoricalReconstructor
                     accounting,
                     calendarId,
                     calendarFailure.Status,
-                    calendarFailure.Reason);
+                    calendarFailure.Reason,
+                    scope);
             }
+            scope.CompleteStage(MultiSessionHistoricalReconstructionStage.CalendarResolution);
 
             var historicalSessions = horizon.SessionsNewestFirst
                 .Reverse()
@@ -215,6 +277,13 @@ public sealed class MultiSessionHistoricalReconstructor
                         StringComparison.Ordinal))
                     .ToArray();
             var summaries = CreatePendingSummaries(historicalSessions);
+            scope.SetSummaries(summaries);
+            for (var index = 0; index < historicalSessions.Length; index++)
+            {
+                accounting.AddResolvedSession(
+                    historicalSessions[index],
+                    SessionRelationship(index, historicalSessions.Length));
+            }
             if (seedSummary is not null)
             {
                 var seedIndex = Array.FindIndex(
@@ -229,16 +298,23 @@ public sealed class MultiSessionHistoricalReconstructor
                 }
 
                 summaries[seedIndex] = seedSummary;
+                scope.SessionCompleted(seedSummary);
+                accounting.CompleteSession(seedSummary);
             }
 
             foreach (var session in retrievedSessions)
             {
                 linked.Token.ThrowIfCancellationRequested();
+                scope.SetStage(
+                    MultiSessionHistoricalReconstructionStage.AwaitingSession,
+                    session);
+                scope.SetSummaries(summaries);
                 var sessionResult = await ReadAndReduceSessionAsync(
                     symbol,
                     currentSessionId,
                     session,
                     accounting,
+                    scope,
                     linked.Token);
                 var summaryIndex = Array.FindIndex(
                     historicalSessions,
@@ -249,8 +325,15 @@ public sealed class MultiSessionHistoricalReconstructor
                         ? null
                         : historicalSessions[summaryIndex - 1].SessionId
                 };
+                scope.SetSummaries(summaries);
+                scope.SessionCompleted(summaries[summaryIndex]);
+                accounting.CompleteSession(summaries[summaryIndex]);
                 if (sessionResult.Failure is { } historyFailure)
                 {
+                    scope.SessionFailed(
+                        session.SessionId,
+                        historyFailure.Status,
+                        historyFailure.Reason);
                     return CreateResult(
                         symbol,
                         currentSessionId,
@@ -259,7 +342,8 @@ public sealed class MultiSessionHistoricalReconstructor
                         accounting,
                         calendarId,
                         historyFailure.Status,
-                        historyFailure.Reason);
+                        historyFailure.Reason,
+                        scope);
                 }
             }
 
@@ -273,33 +357,55 @@ public sealed class MultiSessionHistoricalReconstructor
                 };
             }
 
+            scope.SetStage(MultiSessionHistoricalReconstructionStage.CrossSessionEvaluation);
+            scope.CrossSessionEvaluationStarted = true;
             linked.Token.ThrowIfCancellationRequested();
-            return CreateResult(
+            var result = CreateResult(
                 symbol,
                 currentSessionId,
                 assessmentAsOfUtc,
                 summaries,
                 accounting,
                 calendarId,
-                cancellationToken: linked.Token);
+                scope: scope,
+                cancellationToken: linked.Token,
+                resultStage: MultiSessionHistoricalReconstructionStage.Completed);
+            scope.SetStage(MultiSessionHistoricalReconstructionStage.Completed);
+            return result with
+            {
+                Progress = result.Progress with
+                {
+                    CurrentStage = MultiSessionHistoricalReconstructionStage.Completed,
+                    LastCompletedStage =
+                        MultiSessionHistoricalReconstructionStage.CrossSessionEvaluation
+                }
+            };
         }
         catch (OperationCanceledException)
         {
-            var timedOut = !cancellationToken.IsCancellationRequested
-                && timeout.IsCancellationRequested;
+            var timedOut = Volatile.Read(ref terminalCause) == 2
+                || (Volatile.Read(ref terminalCause) == 0
+                    && timeout.IsCancellationRequested
+                    && !cancellationToken.IsCancellationRequested);
             var status = timedOut
                 ? MultiSessionHistoricalReconstructionStatus.TimedOut
                 : MultiSessionHistoricalReconstructionStatus.Cancelled;
             var reason = timedOut
                 ? $"Multi-session historical reconstruction timed out after {_options.TimeoutSeconds} seconds."
                 : "Multi-session historical reconstruction was cancelled.";
-            var summaries = knownSessions.Count > 0
-                ? CreateKnownSummaries(
-                    symbol,
-                    currentSessionId,
-                    knownSessions.AsEnumerable().Reverse().ToArray(),
-                    immediatePrior)
-                : [];
+            var summaries = scope.Summaries
+                ?? (knownSessions.Count > 0
+                    ? CreateKnownSummaries(
+                        symbol,
+                        currentSessionId,
+                        knownSessions.AsEnumerable().Reverse().ToArray(),
+                        immediatePrior)
+                    : []);
+            scope.SetSummaries(summaries);
+            if (scope.CurrentSessionId is { } activeSessionId)
+            {
+                scope.SessionFailed(activeSessionId, status, reason);
+            }
             return CreateResult(
                 symbol,
                 currentSessionId,
@@ -308,7 +414,36 @@ public sealed class MultiSessionHistoricalReconstructor
                 accounting,
                 calendarId,
                 status,
-                reason);
+                reason,
+                scope,
+                evaluateAssessment: false);
+        }
+        catch (Exception exception) when (
+            exception is ArgumentException or InvalidOperationException or InvalidDataException)
+        {
+            var reason =
+                $"Multi-session historical reconstruction failed during {scope.CurrentStage}.";
+            var summaries = scope.Summaries ?? [];
+            scope.SetSummaries(summaries);
+            if (scope.CurrentSessionId is { } activeSessionId)
+            {
+                scope.SessionFailed(
+                    activeSessionId,
+                    MultiSessionHistoricalReconstructionStatus.ReconstructionFailure,
+                    $"{reason} ({exception.GetType().Name})");
+            }
+
+            return CreateResult(
+                symbol,
+                currentSessionId,
+                assessmentAsOfUtc,
+                summaries,
+                accounting,
+                calendarId,
+                MultiSessionHistoricalReconstructionStatus.ReconstructionFailure,
+                $"{reason} ({exception.GetType().Name})",
+                scope,
+                evaluateAssessment: false);
         }
     }
 
@@ -492,8 +627,13 @@ public sealed class MultiSessionHistoricalReconstructor
         string currentSessionId,
         MarketSessionDefinition session,
         AccountingBuilder accounting,
+        ReconstructionScopeState scope,
         CancellationToken cancellationToken)
     {
+        scope.SetStage(
+            MultiSessionHistoricalReconstructionStage.HistoricalRetrieval,
+            session);
+        accounting.SessionStarted(session);
         accounting.HistoricalRequests++;
         HistoricalMarketSessionData? historicalData;
         try
@@ -502,6 +642,9 @@ public sealed class MultiSessionHistoricalReconstructor
                 symbol,
                 session.ToMarketSession(),
                 cancellationToken);
+                scope.CompleteStage(
+                    MultiSessionHistoricalReconstructionStage.HistoricalRetrieval,
+                    session.SessionId);
         }
         catch (OperationCanceledException)
         {
@@ -540,8 +683,11 @@ public sealed class MultiSessionHistoricalReconstructor
         accounting.RawSessionStarted();
         try
         {
-            accounting.AddHistoricalData(historicalData);
+            accounting.AddHistoricalData(session, historicalData);
             cancellationToken.ThrowIfCancellationRequested();
+            scope.SetStage(
+                MultiSessionHistoricalReconstructionStage.SessionReconstruction,
+                session);
             if (historicalData.Events is null
                 || historicalData.Capabilities is null
                 || historicalData.Provenance is null
@@ -587,6 +733,9 @@ public sealed class MultiSessionHistoricalReconstructor
                     historicalData,
                     _requirements,
                     _configuration);
+            scope.CompleteStage(
+                    MultiSessionHistoricalReconstructionStage.SessionReconstruction,
+                    session.SessionId);
             }
             catch (OperationCanceledException)
             {
@@ -638,8 +787,14 @@ public sealed class MultiSessionHistoricalReconstructor
                     "The reconstructed pivot summary exceeded its explicit per-session bound.");
             }
 
+            scope.SetStage(
+                MultiSessionHistoricalReconstructionStage.SessionCompactReduction,
+                session);
             var compactPivots = ToCompactPivots(context);
-            accounting.AddCompactPivots(compactPivots);
+            accounting.AddCompactPivots(session, compactPivots);
+            scope.CompleteStage(
+                MultiSessionHistoricalReconstructionStage.SessionCompactReduction,
+                session.SessionId);
             var summary = new StructuralSessionSummary(
                 symbol,
                 session.SessionId,
@@ -707,14 +862,17 @@ public sealed class MultiSessionHistoricalReconstructor
         string? calendarId,
         MultiSessionHistoricalReconstructionStatus? terminalStatus = null,
         string? terminalReason = null,
-        CancellationToken cancellationToken = default)
+        ReconstructionScopeState? scope = null,
+        CancellationToken cancellationToken = default,
+        bool evaluateAssessment = true,
+        MultiSessionHistoricalReconstructionStage? resultStage = null)
     {
         var normalizedSummaries = summaries
             .Select(item => item.Symbol.Length == 0 ? item with { Symbol = symbol } : item)
             .ToArray();
-        var assessment = normalizedSummaries.Length == 0
+        var assessment = !evaluateAssessment || normalizedSummaries.Length == 0
             ? null
-            : _structuralEvaluator.Evaluate(
+            : (_evaluate?.Invoke(
                 new StructuralAssessmentInput(
                     symbol,
                     currentSessionId,
@@ -722,18 +880,53 @@ public sealed class MultiSessionHistoricalReconstructor
                     assessmentAsOfUtc,
                     normalizedSummaries),
                 _configuration,
-                cancellationToken);
+                cancellationToken)
+            ?? _structuralEvaluator.Evaluate(
+                new StructuralAssessmentInput(
+                    symbol,
+                    currentSessionId,
+                    normalizedSummaries[^1].SessionId,
+                    assessmentAsOfUtc,
+                    normalizedSummaries),
+                _configuration,
+                cancellationToken));
         var status = terminalStatus
             ?? (assessment is null
                 ? MultiSessionHistoricalReconstructionStatus.Insufficient
                 : MapAssessmentStatus(assessment.Completeness.Status));
+        if (assessment is not null)
+        {
+            scope?.AssessmentProduced();
+        }
+        var completedCount = normalizedSummaries.Count(IsCompletedSummary);
+        var progress = scope?.ToProgress(
+                completedCount,
+                resultStage)
+            ?? new MultiSessionHistoricalReconstructionProgress(
+                resultStage ?? MultiSessionHistoricalReconstructionStage.Completed,
+                assessment is null
+                    ? null
+                    : MultiSessionHistoricalReconstructionStage.CrossSessionEvaluation,
+                null,
+                null,
+                completedCount,
+                assessment is not null,
+                assessment is not null,
+                false,
+                false);
         return new MultiSessionHistoricalReconstructionResult(
             status,
             terminalReason ?? assessment?.Completeness.Reason ?? "The required prior sessions could not be resolved.",
             calendarId,
             normalizedSummaries,
             assessment,
-            accounting.Build());
+            accounting.Build(),
+            progress,
+            accounting.BuildSessionProgress(
+                normalizedSummaries,
+                status,
+                terminalReason ?? assessment?.Completeness.Reason,
+                scope));
     }
 
     private StructuralSessionSummary[] CreatePendingSummaries(
@@ -984,12 +1177,108 @@ public sealed class MultiSessionHistoricalReconstructor
         MultiSessionHistoricalReconstructionStatus Status,
         string Reason);
 
-    private sealed class AccountingBuilder
+    private sealed class ReconstructionScopeState
+    {
+        private readonly Dictionary<string, (
+            MultiSessionHistoricalReconstructionStatus Status,
+            string Reason)> _sessionFailures = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, MultiSessionHistoricalReconstructionStage?>
+            _lastCompletedBySession = new(StringComparer.Ordinal);
+
+        public IReadOnlyList<StructuralSessionSummary>? Summaries { get; private set; }
+        public MultiSessionHistoricalReconstructionStage CurrentStage { get; private set; }
+            = MultiSessionHistoricalReconstructionStage.Pending;
+        public MultiSessionHistoricalReconstructionStage? LastCompletedStage { get; private set; }
+        public string? CurrentSessionId { get; private set; }
+        public int CompletedSessionCountOverride { get; private set; }
+        public bool CrossSessionEvaluationStarted { get; set; }
+        public bool AssessmentWasProduced { get; private set; }
+
+        public void SetSummaries(IReadOnlyList<StructuralSessionSummary> summaries) =>
+            Summaries = summaries.ToArray();
+
+        public void SetStage(
+            MultiSessionHistoricalReconstructionStage stage,
+            MarketSessionDefinition? session = null)
+        {
+            CurrentStage = stage;
+            CurrentSessionId = session?.SessionId;
+        }
+
+        public void CompleteStage(
+            MultiSessionHistoricalReconstructionStage stage,
+            string? sessionId = null)
+        {
+            LastCompletedStage = stage;
+            if (sessionId is not null)
+            {
+                _lastCompletedBySession[sessionId] = stage;
+            }
+        }
+
+        public void SessionCompleted(StructuralSessionSummary summary)
+        {
+            if (IsCompletedSummary(summary))
+            {
+                _lastCompletedBySession[summary.SessionId] =
+                    MultiSessionHistoricalReconstructionStage.SessionCompactReduction;
+            }
+        }
+
+        public void SessionFailed(
+            string sessionId,
+            MultiSessionHistoricalReconstructionStatus status,
+            string reason)
+        {
+            _sessionFailures[sessionId] = (status, reason);
+            _lastCompletedBySession[sessionId] = LastCompletedStage;
+        }
+
+        public void AssessmentProduced()
+        {
+            CrossSessionEvaluationStarted = true;
+            AssessmentWasProduced = true;
+            CompleteStage(MultiSessionHistoricalReconstructionStage.CrossSessionEvaluation);
+        }
+
+        public bool TryGetFailure(
+            string sessionId,
+            out (MultiSessionHistoricalReconstructionStatus Status, string Reason) failure) =>
+            _sessionFailures.TryGetValue(sessionId, out failure);
+
+        public MultiSessionHistoricalReconstructionStage? LastCompletedFor(string sessionId) =>
+            _lastCompletedBySession.TryGetValue(sessionId, out var stage)
+                ? stage
+                : null;
+
+        public MultiSessionHistoricalReconstructionProgress ToProgress(
+            int completedSessionCount,
+            MultiSessionHistoricalReconstructionStage? resultStage = null)
+        {
+            CompletedSessionCountOverride = completedSessionCount;
+            return new MultiSessionHistoricalReconstructionProgress(
+                resultStage ?? CurrentStage,
+                LastCompletedStage,
+                RelationshipFor(
+                    CurrentSessionId,
+                    Summaries),
+                CurrentSessionId,
+                completedSessionCount,
+                CrossSessionEvaluationStarted,
+                AssessmentWasProduced,
+                false,
+                false);
+        }
+    }
+
+    private sealed class AccountingBuilder(TimeProvider timeProvider)
     {
         private int _activeRawSessions;
         private readonly List<long> _normalizedRecordsPerSession = [];
         private readonly List<int> _pivotsProducedPerSession = [];
         private readonly List<long> _compactPivotBytesPerSession = [];
+        private readonly Dictionary<string, SessionAccounting> _sessionAccounting =
+            new(StringComparer.Ordinal);
 
         public int CalendarRequests { get; set; }
         public int HistoricalRequests { get; set; }
@@ -1004,6 +1293,12 @@ public sealed class MultiSessionHistoricalReconstructor
         public long PeakGlobalClusteringWorkingSet { get; private set; }
         public int RawSessionsReleased { get; private set; }
 
+        public void SessionStarted(MarketSessionDefinition session)
+        {
+            GetOrCreateSession(session.SessionId).StartedAt =
+                timeProvider.GetTimestamp();
+        }
+
         public void RawSessionStarted()
         {
             _activeRawSessions++;
@@ -1016,7 +1311,21 @@ public sealed class MultiSessionHistoricalReconstructor
             RawSessionsReleased++;
         }
 
-        public void AddHistoricalData(HistoricalMarketSessionData historicalData)
+        public void AddResolvedSession(
+            MarketSessionDefinition session,
+            string relationship)
+        {
+            if (!_sessionAccounting.ContainsKey(session.SessionId))
+            {
+                _sessionAccounting.Add(
+                    session.SessionId,
+                    new SessionAccounting(relationship, session.SessionId));
+            }
+        }
+
+        public void AddHistoricalData(
+            MarketSessionDefinition session,
+            HistoricalMarketSessionData historicalData)
         {
             PagesRetrieved += Math.Max(0, historicalData.Provenance?.PagesRetrieved ?? 0);
             NormalizedRecordsRetrieved += historicalData.Events?.Count ?? 0;
@@ -1024,6 +1333,13 @@ public sealed class MultiSessionHistoricalReconstructor
                 0,
                 historicalData.Provenance?.DuplicateRecordsIgnored ?? 0);
             _normalizedRecordsPerSession.Add(historicalData.Events?.Count ?? 0);
+            var sessionAccounting = GetOrCreateSession(session.SessionId);
+            sessionAccounting.PagesProcessed =
+                Math.Max(0, historicalData.Provenance?.PagesRetrieved ?? 0);
+            sessionAccounting.RecordsProcessed =
+                historicalData.Events?.Count ?? 0;
+            sessionAccounting.DuplicateRecordsIgnored =
+                Math.Max(0, historicalData.Provenance?.DuplicateRecordsIgnored ?? 0);
         }
 
         public void AddSharedSession(
@@ -1038,11 +1354,20 @@ public sealed class MultiSessionHistoricalReconstructor
             RawSessionsReleased++;
             if (summary.CompactPivots is not null)
             {
-                AddCompactPivots(summary.CompactPivots);
+                AddCompactPivots(evidence.Session, summary.CompactPivots);
             }
+            var sessionAccounting = GetOrCreateSession(evidence.Session.SessionId);
+            sessionAccounting.Relationship = "D-1";
+            sessionAccounting.PagesProcessed = evidence.PagesRetrieved;
+            sessionAccounting.RecordsProcessed =
+                evidence.NormalizedRecordsProcessed;
+            sessionAccounting.DuplicateRecordsIgnored =
+                evidence.DuplicateRecordsIgnored;
         }
 
-        public void AddCompactPivots(CompactStructuralPivotSet pivots)
+        public void AddCompactPivots(
+            MarketSessionDefinition session,
+            CompactStructuralPivotSet pivots)
         {
             PivotsProduced += pivots.Pivots.Count;
             _pivotsProducedPerSession.Add(pivots.Pivots.Count);
@@ -1055,6 +1380,24 @@ public sealed class MultiSessionHistoricalReconstructor
             PeakGlobalClusteringWorkingSet = Math.Max(
                 PeakGlobalClusteringWorkingSet,
                 CompactPivotRepresentationsRetained + 6);
+            var sessionAccounting = GetOrCreateSession(session.SessionId);
+            sessionAccounting.PivotsProduced = pivots.Pivots.Count;
+            sessionAccounting.CompactPivotEstimatedBytes = pivots.EstimatedBytes;
+        }
+
+        public void CompleteSession(StructuralSessionSummary summary)
+        {
+            var sessionAccounting = GetOrCreateSession(summary.SessionId);
+            if (summary.Completeness == StructuralSessionCompleteness.Available)
+            {
+                sessionAccounting.Completed = true;
+            }
+
+            if (sessionAccounting.StartedAt is { } started)
+            {
+                sessionAccounting.ElapsedMilliseconds =
+                    timeProvider.GetElapsedTime(started).TotalMilliseconds;
+            }
         }
 
         public MultiSessionHistoricalReconstructionAccounting Build() =>
@@ -1074,5 +1417,119 @@ public sealed class MultiSessionHistoricalReconstructor
                 _normalizedRecordsPerSession.ToArray(),
                 _pivotsProducedPerSession.ToArray(),
                 _compactPivotBytesPerSession.ToArray());
+
+        public IReadOnlyList<MultiSessionHistoricalSessionProgress> BuildSessionProgress(
+            IReadOnlyList<StructuralSessionSummary> summaries,
+            MultiSessionHistoricalReconstructionStatus overallStatus,
+            string? overallReason,
+            ReconstructionScopeState? scope)
+        {
+            var total = summaries.Count;
+            return summaries
+                .Select((summary, index) =>
+                {
+                    var completed = IsCompletedSummary(summary);
+                    var current = summary.SessionId.Equals(
+                        scope?.CurrentSessionId,
+                        StringComparison.Ordinal);
+                    var sessionAccounting = GetOrCreateSession(summary.SessionId);
+                    sessionAccounting.Relationship =
+                        string.IsNullOrWhiteSpace(sessionAccounting.Relationship)
+                            ? SessionRelationship(index, total)
+                            : sessionAccounting.Relationship;
+                    var failure = default((
+                        MultiSessionHistoricalReconstructionStatus Status,
+                        string Reason));
+                    var hasFailure = scope?.TryGetFailure(summary.SessionId, out failure) == true;
+                    var status = completed
+                        ? MultiSessionHistoricalReconstructionStatus.Available
+                        : hasFailure
+                            ? failure.Status
+                            : current
+                                ? overallStatus
+                                : MultiSessionHistoricalReconstructionStatus.Pending;
+                    var reason = completed
+                        ? null
+                        : hasFailure
+                            ? failure.Reason
+                            : current
+                                ? overallReason
+                                : null;
+                    var stage = completed
+                        ? MultiSessionHistoricalReconstructionStage.Completed
+                        : current
+                            ? scope?.CurrentStage
+                                ?? MultiSessionHistoricalReconstructionStage.AwaitingSession
+                            : MultiSessionHistoricalReconstructionStage.AwaitingSession;
+                    return new MultiSessionHistoricalSessionProgress(
+                        sessionAccounting.Relationship,
+                        summary.SessionId,
+                        stage,
+                        scope?.LastCompletedFor(summary.SessionId),
+                        status,
+                        reason,
+                        sessionAccounting.PagesProcessed,
+                        sessionAccounting.RecordsProcessed,
+                        sessionAccounting.DuplicateRecordsIgnored,
+                        sessionAccounting.PivotsProduced,
+                        sessionAccounting.CompactPivotEstimatedBytes,
+                        sessionAccounting.ElapsedMilliseconds,
+                        completed);
+                })
+                .ToArray();
+        }
+
+        private SessionAccounting GetOrCreateSession(string sessionId)
+        {
+            if (!_sessionAccounting.TryGetValue(sessionId, out var accounting))
+            {
+                accounting = new SessionAccounting(string.Empty, sessionId);
+                _sessionAccounting.Add(sessionId, accounting);
+            }
+
+            return accounting;
+        }
+
+        private sealed class SessionAccounting(string relationship, string sessionId)
+        {
+            public string Relationship { get; set; } = relationship;
+            public string SessionId { get; } = sessionId;
+            public int? PagesProcessed { get; set; }
+            public long? RecordsProcessed { get; set; }
+            public int? DuplicateRecordsIgnored { get; set; }
+            public int? PivotsProduced { get; set; }
+            public long? CompactPivotEstimatedBytes { get; set; }
+            public long? StartedAt { get; set; }
+            public double? ElapsedMilliseconds { get; set; }
+            public bool Completed { get; set; }
+        }
     }
+
+    private static bool IsCompletedSummary(StructuralSessionSummary summary) =>
+        summary.Completeness == StructuralSessionCompleteness.Available
+        && summary.DeclaresCompleteCoverage
+        && !summary.HasKnownGaps
+        && summary.High is not null
+        && summary.Low is not null
+        && summary.EvidenceKnownAtUtc is not null;
+
+    private static string? RelationshipFor(
+        string? sessionId,
+        IReadOnlyList<StructuralSessionSummary>? summaries)
+    {
+        if (string.IsNullOrWhiteSpace(sessionId) || summaries is null)
+        {
+            return null;
+        }
+
+        var index = summaries
+            .Select((summary, position) => (summary.SessionId, position))
+            .FirstOrDefault(item => item.SessionId.Equals(sessionId, StringComparison.Ordinal));
+        return index.SessionId is null
+            ? null
+            : SessionRelationship(index.position, summaries.Count);
+    }
+
+    private static string SessionRelationship(int chronologicalIndex, int total) =>
+        $"D-{Math.Max(1, total - chronologicalIndex)}";
 }

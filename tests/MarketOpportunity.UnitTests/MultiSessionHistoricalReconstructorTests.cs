@@ -433,10 +433,13 @@ public sealed class MultiSessionHistoricalReconstructorTests
         var result = await pending;
 
         Assert.Equal(MultiSessionHistoricalReconstructionStatus.Cancelled, result.Status);
-        Assert.NotNull(result.Assessment);
-        Assert.Empty(result.Assessment.SupportZones);
-        Assert.Empty(result.Assessment.ResistanceZones);
-        Assert.Equal(MultiSessionStructuralTrendState.Insufficient, result.Assessment.Trend.State);
+        Assert.Null(result.Assessment);
+        Assert.Equal(3, result.Sessions.Count);
+        Assert.All(
+            result.Sessions,
+            session => Assert.Equal(
+                StructuralSessionCompleteness.Insufficient,
+                session.Completeness));
     }
 
     [Fact]
@@ -463,10 +466,7 @@ public sealed class MultiSessionHistoricalReconstructorTests
         Assert.Equal(13L, result.Accounting.NormalizedRecordsRetrieved);
         Assert.Equal(2L, result.Accounting.DuplicateRecordsIgnored);
         Assert.Equal(1, result.Accounting.PeakRawSessionsRetained);
-        Assert.NotNull(result.Assessment);
-        Assert.Empty(result.Assessment.SupportZones);
-        Assert.Empty(result.Assessment.ResistanceZones);
-        Assert.Equal(MultiSessionStructuralTrendState.Insufficient, result.Assessment.Trend.State);
+        Assert.Null(result.Assessment);
     }
 
     [Fact]
@@ -534,9 +534,234 @@ public sealed class MultiSessionHistoricalReconstructorTests
         var result = await Run(fixture.Reconstructor);
 
         Assert.Equal(MultiSessionHistoricalReconstructionStatus.TimedOut, result.Status);
-        Assert.NotNull(result.Assessment);
-        Assert.Empty(result.Assessment.SupportZones);
-        Assert.Empty(result.Assessment.ResistanceZones);
+        Assert.Null(result.Assessment);
+    }
+
+    [Fact]
+    public async Task Completed_session_summaries_survive_timeout_during_cross_session_evaluation()
+    {
+        var fixture = CreateFixture(
+            options: new MultiSessionHistoricalReconstructionOptions(TimeoutSeconds: 1),
+            evaluate: (_, _, token) =>
+            {
+                Thread.Sleep(1_100);
+                token.ThrowIfCancellationRequested();
+                throw new InvalidOperationException("The evaluator must observe the timeout.");
+            });
+
+        var result = await Run(fixture.Reconstructor);
+
+        Assert.Equal(MultiSessionHistoricalReconstructionStatus.TimedOut, result.Status);
+        Assert.Null(result.Assessment);
+        Assert.Equal(3, result.Progress.CompletedSessionCount);
+        Assert.Equal(
+            MultiSessionHistoricalReconstructionStage.CrossSessionEvaluation,
+            result.Progress.CurrentStage);
+        Assert.Equal(
+            MultiSessionHistoricalReconstructionStage.SessionCompactReduction,
+            result.Progress.LastCompletedStage);
+        Assert.True(result.Progress.CrossSessionEvaluationStarted);
+        Assert.False(result.Progress.AssessmentProduced);
+        Assert.All(result.Sessions, session =>
+        {
+            Assert.Equal(StructuralSessionCompleteness.Available, session.Completeness);
+            Assert.True(session.DeclaresCompleteCoverage);
+            Assert.False(session.HasKnownGaps);
+            Assert.NotNull(session.CompactPivots);
+            Assert.NotNull(session.High);
+            Assert.NotNull(session.Low);
+            Assert.NotNull(session.EvidenceKnownAtUtc);
+        });
+        Assert.All(result.SessionProgress, progress =>
+        {
+            Assert.Equal(
+                MultiSessionHistoricalReconstructionStatus.Available,
+                progress.TerminalStatus);
+            Assert.True(progress.CompletedSummaryExists);
+            Assert.Equal(2, progress.PagesProcessed);
+            Assert.Equal(13, progress.RecordsProcessed);
+            Assert.Equal(3, progress.PivotsProduced);
+            Assert.True(progress.CompactPivotEstimatedBytes > 0);
+        });
+        Assert.Equal(
+            result.Accounting.NormalizedRecordsRetrieved,
+            result.SessionProgress.Sum(item => item.RecordsProcessed ?? 0));
+        Assert.Equal(
+            result.Accounting.PivotsProduced,
+            result.SessionProgress.Sum(item => item.PivotsProduced ?? 0));
+        Assert.Equal(
+            result.Accounting.CompactPivotEstimatedBytes,
+            result.SessionProgress.Sum(item => item.CompactPivotEstimatedBytes ?? 0));
+        Assert.Equal(
+            ["D-3", "D-2", "D-1"],
+            result.SessionProgress.Select(item => item.Relationship));
+    }
+
+    [Fact]
+    public async Task Timeout_during_d3_preserves_d1_and_d2_without_fabricating_d3_completion()
+    {
+        var source = new StubHistoricalSource(async (_, session, token) =>
+        {
+            if (session.SessionId == D3.SessionId)
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            }
+
+            return CompleteData(session, SessionIndex(session.SessionId));
+        });
+        var fixture = CreateFixture(
+            source,
+            options: new MultiSessionHistoricalReconstructionOptions(TimeoutSeconds: 1));
+
+        var result = await Run(fixture.Reconstructor);
+
+        Assert.Equal(MultiSessionHistoricalReconstructionStatus.TimedOut, result.Status);
+        Assert.Equal(2, result.Progress.CompletedSessionCount);
+        Assert.Equal("D3", result.Progress.CurrentSessionId);
+        Assert.Equal("D-3", result.Progress.CurrentSessionRelationship);
+        Assert.Equal(
+            MultiSessionHistoricalReconstructionStage.HistoricalRetrieval,
+            result.Progress.CurrentStage);
+        var d3 = Assert.Single(result.SessionProgress, item => item.SessionId == D3.SessionId);
+        Assert.Equal(MultiSessionHistoricalReconstructionStatus.TimedOut, d3.TerminalStatus);
+        Assert.False(d3.CompletedSummaryExists);
+        Assert.Null(d3.RecordsProcessed);
+        Assert.Null(d3.PivotsProduced);
+        Assert.Null(d3.CompactPivotEstimatedBytes);
+        Assert.All(
+            result.SessionProgress.Where(item => item.SessionId is "D1" or "D2"),
+            item => Assert.True(item.CompletedSummaryExists));
+    }
+
+    [Fact]
+    public async Task Timeout_during_d2_leaves_d3_awaiting_without_false_accounting()
+    {
+        var source = new StubHistoricalSource(async (_, session, token) =>
+        {
+            if (session.SessionId == D2.SessionId)
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            }
+
+            return CompleteData(session, SessionIndex(session.SessionId));
+        });
+        var fixture = CreateFixture(
+            source,
+            options: new MultiSessionHistoricalReconstructionOptions(TimeoutSeconds: 1));
+
+        var result = await Run(fixture.Reconstructor);
+
+        Assert.Equal(MultiSessionHistoricalReconstructionStatus.TimedOut, result.Status);
+        Assert.Equal(new[] { D1.SessionId, D2.SessionId }, source.RequestedSessionIds);
+        Assert.Equal(1, result.Progress.CompletedSessionCount);
+        Assert.Equal("D2", result.Progress.CurrentSessionId);
+        var d2 = Assert.Single(result.SessionProgress, item => item.SessionId == D2.SessionId);
+        Assert.Equal(MultiSessionHistoricalReconstructionStage.HistoricalRetrieval, d2.Stage);
+        Assert.False(d2.CompletedSummaryExists);
+        var d3 = Assert.Single(result.SessionProgress, item => item.SessionId == D3.SessionId);
+        Assert.Equal(MultiSessionHistoricalReconstructionStage.AwaitingSession, d3.Stage);
+        Assert.Equal(MultiSessionHistoricalReconstructionStatus.Pending, d3.TerminalStatus);
+        Assert.Null(d3.PagesProcessed);
+        Assert.Null(d3.RecordsProcessed);
+        Assert.Null(d3.PivotsProduced);
+    }
+
+    [Fact]
+    public async Task Caller_cancellation_during_evaluation_preserves_every_completed_summary()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var fixture = CreateFixture(
+            evaluate: (_, _, token) =>
+            {
+                cancellation.Cancel();
+                token.ThrowIfCancellationRequested();
+                throw new InvalidOperationException("Cancellation was expected.");
+            });
+
+        var result = await fixture.Reconstructor.ReconstructAsync(
+            "AAPL",
+            CurrentSession.SessionId,
+            CurrentSession.OpenAtUtc.AddMinutes(1),
+            cancellation.Token);
+
+        Assert.Equal(MultiSessionHistoricalReconstructionStatus.Cancelled, result.Status);
+        Assert.Equal(3, result.Progress.CompletedSessionCount);
+        Assert.All(result.SessionProgress, item => Assert.True(item.CompletedSummaryExists));
+        Assert.Null(result.Assessment);
+    }
+
+    [Fact]
+    public async Task Evaluation_failure_preserves_reconstructed_evidence_and_exact_stage()
+    {
+        var fixture = CreateFixture(
+            evaluate: (_, _, _) =>
+                throw new InvalidOperationException("Controlled evaluation failure."));
+
+        var result = await Run(fixture.Reconstructor);
+
+        Assert.Equal(
+            MultiSessionHistoricalReconstructionStatus.ReconstructionFailure,
+            result.Status);
+        Assert.Contains(nameof(InvalidOperationException), result.Reason);
+        Assert.Equal(3, result.Progress.CompletedSessionCount);
+        Assert.Equal(
+            MultiSessionHistoricalReconstructionStage.CrossSessionEvaluation,
+            result.Progress.CurrentStage);
+        Assert.False(result.Progress.AssessmentProduced);
+        Assert.All(result.SessionProgress, item => Assert.True(item.CompletedSummaryExists));
+    }
+
+    [Fact]
+    public async Task First_terminal_cause_wins_between_timeout_provider_failure_and_late_cancellation()
+    {
+        using var timeoutThenCancellation = new CancellationTokenSource();
+        var timeoutFixture = CreateFixture(
+            options: new MultiSessionHistoricalReconstructionOptions(TimeoutSeconds: 1),
+            evaluate: (_, _, token) =>
+            {
+                Thread.Sleep(1_100);
+                timeoutThenCancellation.Cancel();
+                token.ThrowIfCancellationRequested();
+                throw new InvalidOperationException("The timeout must remain authoritative.");
+            });
+
+        var timedOut = await timeoutFixture.Reconstructor.ReconstructAsync(
+            "AAPL",
+            CurrentSession.SessionId,
+            CurrentSession.OpenAtUtc.AddMinutes(1),
+            timeoutThenCancellation.Token);
+
+        Assert.Equal(MultiSessionHistoricalReconstructionStatus.TimedOut, timedOut.Status);
+        Assert.Equal(3, timedOut.Progress.CompletedSessionCount);
+
+        using var providerThenCancellation = new CancellationTokenSource();
+        var providerSource = new StubHistoricalSource((_, session, _) =>
+        {
+            if (session.SessionId == D2.SessionId)
+            {
+                providerThenCancellation.Cancel();
+                return Task.FromException<HistoricalMarketSessionData?>(
+                    new HttpRequestException("Controlled provider failure."));
+            }
+
+            return Task.FromResult<HistoricalMarketSessionData?>(
+                CompleteData(session, SessionIndex(session.SessionId)));
+        });
+        var providerFixture = CreateFixture(providerSource);
+
+        var providerFailed = await providerFixture.Reconstructor.ReconstructAsync(
+            "AAPL",
+            CurrentSession.SessionId,
+            CurrentSession.OpenAtUtc.AddMinutes(1),
+            providerThenCancellation.Token);
+
+        Assert.Equal(
+            MultiSessionHistoricalReconstructionStatus.ProviderFailure,
+            providerFailed.Status);
+        Assert.Equal(1, providerFailed.Progress.CompletedSessionCount);
+        Assert.True(
+            providerFailed.SessionProgress.Single(item => item.SessionId == D1.SessionId)
+                .CompletedSummaryExists);
     }
 
     [Fact]
@@ -651,6 +876,61 @@ public sealed class MultiSessionHistoricalReconstructorTests
     }
 
     [Fact]
+    public async Task Shared_d1_summary_survives_timeout_while_d2_is_reconstructing()
+    {
+        var source = new StubHistoricalSource(async (_, session, token) =>
+        {
+            if (session.SessionId == D2.SessionId)
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            }
+
+            return CompleteData(session, SessionIndex(session.SessionId));
+        });
+        var fixture = CreateFixture(
+            source,
+            options: new MultiSessionHistoricalReconstructionOptions(TimeoutSeconds: 1));
+        var d1Data = CompleteData(D1, SessionIndex(D1.SessionId));
+        var d1Context = new PriorSessionHistoricalReconstructor(
+                new PriorSessionContextBuilder(new FeatureCalculator()))
+            .Reconstruct(
+                "AAPL",
+                CurrentSession.SessionId,
+                D1,
+                d1Data,
+                Requirements,
+                new ScannerConfiguration());
+        var evidence = Assert.IsType<ImmediatePriorStructuralEvidence>(
+            MultiSessionStructuralEvidenceFactory.TryCreate(
+                "AAPL",
+                CurrentSession.SessionId,
+                D1,
+                d1Data,
+                d1Context));
+
+        var result = await fixture.Reconstructor.ReconstructRemainingAsync(
+            "AAPL",
+            CurrentSession.SessionId,
+            CurrentSession.OpenAtUtc.AddMinutes(1),
+            evidence,
+            CancellationToken.None);
+
+        Assert.Equal(MultiSessionHistoricalReconstructionStatus.TimedOut, result.Status);
+        Assert.Equal(1, result.Progress.CompletedSessionCount);
+        var d1 = Assert.Single(result.SessionProgress, item => item.Relationship == "D-1");
+        Assert.Equal(D1.SessionId, d1.SessionId);
+        Assert.True(d1.CompletedSummaryExists);
+        Assert.Equal(2, d1.PagesProcessed);
+        Assert.Equal(13, d1.RecordsProcessed);
+        Assert.Equal(3, d1.PivotsProduced);
+        Assert.True(d1.CompactPivotEstimatedBytes > 0);
+        Assert.Equal(2, result.Accounting.PagesRetrieved);
+        Assert.Equal(13, result.Accounting.NormalizedRecordsRetrieved);
+        Assert.Equal(MultiSessionHistoricalReconstructionStage.HistoricalRetrieval,
+            result.Progress.CurrentStage);
+    }
+
+    [Fact]
     public async Task Calendar_provider_failure_is_reported_without_historical_retrieval()
     {
         var calendar = new StubCalendar(new Dictionary<string, MarketSessionCalendarResolution>
@@ -701,7 +981,12 @@ public sealed class MultiSessionHistoricalReconstructorTests
         StubHistoricalSource? source = null,
         StubCalendar? calendar = null,
         MultiSessionHistoricalReconstructionOptions? options = null,
-        ScannerConfiguration? configuration = null)
+        ScannerConfiguration? configuration = null,
+        Func<
+            StructuralAssessmentInput,
+            ScannerConfiguration,
+            CancellationToken,
+            MultiSessionStructuralAssessment>? evaluate = null)
     {
         var scannerConfiguration = configuration ?? new ScannerConfiguration();
         source ??= new StubHistoricalSource((_, session, _) =>
@@ -715,7 +1000,8 @@ public sealed class MultiSessionHistoricalReconstructorTests
             new MultiSessionStructuralEvaluator(),
             Requirements,
             scannerConfiguration,
-            options);
+            options,
+            evaluate: evaluate);
         return new Fixture(reconstructor, source);
     }
 

@@ -99,8 +99,18 @@ public sealed record MultiSessionStructuralSessionDiagnostic(
     string? HistoricalProvider,
     string? HistoricalFeed,
     string? HistoricalSourceKind,
-    int PivotCount,
-    long CompactPivotEstimatedBytes);
+    int? PivotCount,
+    long? CompactPivotEstimatedBytes,
+    string? Relationship,
+    string Stage,
+    string? LastCompletedStage,
+    string TerminalStatus,
+    string? TerminalReason,
+    int? PagesProcessed,
+    long? RecordsProcessed,
+    int? DuplicateRecordsIgnored,
+    double? ElapsedMilliseconds,
+    bool CompletedSummaryExists);
 
 public sealed record MultiSessionStructuralTerminalDiagnostic(
     string Symbol,
@@ -121,7 +131,21 @@ public sealed record MultiSessionStructuralTerminalDiagnostic(
     int ResistanceZoneCount,
     string DefinitionVersion,
     string ScannerConfigurationVersion,
-    IReadOnlyList<MultiSessionStructuralSessionDiagnostic> HistoricalSessions);
+    IReadOnlyList<MultiSessionStructuralSessionDiagnostic> HistoricalSessions,
+    string CurrentStage,
+    string? LastCompletedStage,
+    string? CurrentSessionRelationship,
+    string? CurrentHistoricalSessionId,
+    int CompletedSessionCount,
+    bool CrossSessionEvaluationStarted,
+    bool AssessmentProduced,
+    bool PersistenceStarted,
+    bool PersistenceCompleted,
+    string? PersistenceFailureCode,
+    long? TotalHistoricalRecordsProcessed,
+    int ReconstructedSessionCount,
+    long? TotalPivotsProduced,
+    long? TotalCompactPivotBytes);
 
 public sealed record MultiSessionStructuralDiagnosticSummary(
     long StartedCount,
@@ -749,7 +773,10 @@ public sealed class LiveValidationDiagnostics : IDisposable
             {
                 _maximumMultiSessionSessionsReconstructed = Math.Max(
                     _maximumMultiSessionSessionsReconstructed,
-                    accounting.PivotsProducedPerSession.Count);
+                        outcome.Progress?.CompletedSessionCount
+                        ?? outcome.HistoricalSessions?.Count(item =>
+                            item.CompletedSummaryExists)
+                        ?? accounting.PivotsProducedPerSession.Count);
                 _totalMultiSessionHistoricalRecordsProcessed +=
                     accounting.NormalizedRecordsRetrieved;
                 _maximumPivotsPerSession =
@@ -835,8 +862,38 @@ public sealed class LiveValidationDiagnostics : IDisposable
                     item.HistoricalFeed,
                     item.HistoricalSourceKind,
                     item.PivotCount,
-                    item.CompactPivotEstimatedBytes))
-                .ToArray());
+                    item.CompactPivotEstimatedBytes,
+                    item.Relationship,
+                    (item.Stage ?? outcome.Progress?.CurrentStage
+                        ?? MultiSessionHistoricalReconstructionStage.AwaitingSession).ToString(),
+                    (item.LastCompletedStage ?? outcome.Progress?.LastCompletedStage)?.ToString(),
+                    (item.TerminalStatus ?? outcome.Status).ToString(),
+                    item.TerminalReason,
+                    item.PagesProcessed,
+                    item.RecordsProcessed,
+                    item.DuplicateRecordsIgnored,
+                    item.ElapsedMilliseconds,
+                    item.CompletedSummaryExists))
+                .ToArray(),
+            (outcome.Progress?.CurrentStage
+                ?? (outcome.Status == MultiSessionHistoricalReconstructionStatus.Pending
+                    ? MultiSessionHistoricalReconstructionStage.Pending
+                    : MultiSessionHistoricalReconstructionStage.Completed)).ToString(),
+            outcome.Progress?.LastCompletedStage?.ToString(),
+            outcome.Progress?.CurrentSessionRelationship,
+            outcome.Progress?.CurrentSessionId,
+            outcome.Progress?.CompletedSessionCount
+                ?? sessions.Count(item => item.CompletedSummaryExists),
+            outcome.Progress?.CrossSessionEvaluationStarted ?? assessment is not null,
+            outcome.Progress?.AssessmentProduced ?? assessment is not null,
+            outcome.Progress?.PersistenceStarted ?? false,
+            outcome.Progress?.PersistenceCompleted ?? false,
+            outcome.Progress?.PersistenceFailureCode,
+            outcome.Accounting?.NormalizedRecordsRetrieved,
+            outcome.Progress?.CompletedSessionCount
+                ?? sessions.Count(item => item.CompletedSummaryExists),
+            outcome.Accounting?.PivotsProduced,
+            outcome.Accounting?.CompactPivotEstimatedBytes);
     }
 
     public void ProcessingFailed()

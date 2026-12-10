@@ -1339,10 +1339,10 @@ public sealed class ScannerPipeline(
                 }
 
                 var result = await entry.Value;
-                state.CompleteMultiSessionStructuralWarmup(result);
-                diagnostics?.MultiSessionStructuralWarmupCompleted(result);
                 if (result.Assessment is null || multiSessionStructureStore is null)
                 {
+                    state.CompleteMultiSessionStructuralWarmup(result);
+                    diagnostics?.MultiSessionStructuralWarmupCompleted(result);
                     continue;
                 }
 
@@ -1351,20 +1351,81 @@ public sealed class ScannerPipeline(
                     await multiSessionStructureStore.PersistAsync(
                         result,
                         persistenceCancellation.Token);
+                    var persisted = WithPersistenceProgress(
+                        result,
+                        completed: true,
+                        failureCode: null);
+                    state.CompleteMultiSessionStructuralWarmup(persisted);
+                    diagnostics?.MultiSessionStructuralWarmupCompleted(persisted);
                 }
                 catch (OperationCanceledException) when (
                     persistenceCancellation.IsCancellationRequested)
                 {
+                    state.CompleteMultiSessionStructuralWarmup(
+                        WithPersistenceProgress(
+                            result,
+                            completed: false,
+                            failureCode: nameof(OperationCanceledException)));
+                    diagnostics?.MultiSessionStructuralWarmupCompleted(
+                        WithPersistenceProgress(
+                            result,
+                            completed: false,
+                            failureCode: nameof(OperationCanceledException)));
                     throw;
                 }
                 catch (Exception exception)
                 {
                     Interlocked.Increment(ref persistenceFailures);
                     diagnostics?.PersistenceFailed(0);
+                    var failed = WithPersistenceProgress(
+                        result,
+                        completed: false,
+                        failureCode: exception.GetType().Name);
+                    state.CompleteMultiSessionStructuralWarmup(failed);
+                    diagnostics?.MultiSessionStructuralWarmupCompleted(failed);
                     throw new ScannerPersistenceException(
                         "Multi-session structural persistence failed for a completed assessment.",
                         exception);
                 }
+            }
+
+            static MultiSessionStructuralWarmupResult WithPersistenceProgress(
+                MultiSessionStructuralWarmupResult result,
+                bool completed,
+                string? failureCode)
+            {
+                var existing = result.Outcome.Progress
+                    ?? new MultiSessionHistoricalReconstructionProgress(
+                        MultiSessionHistoricalReconstructionStage.Completed,
+                        MultiSessionHistoricalReconstructionStage.CrossSessionEvaluation,
+                        null,
+                        null,
+                        result.Outcome.HistoricalSessions?.Count(item =>
+                                item.CompletedSummaryExists)
+                            ?? result.Assessment?.HistoricalSessionIds.Count
+                            ?? 0,
+                        result.Assessment is not null,
+                        result.Assessment is not null,
+                        false,
+                        false);
+                return result with
+                {
+                    Outcome = result.Outcome with
+                    {
+                        Progress = existing with
+                        {
+                            CurrentStage = completed
+                                ? MultiSessionHistoricalReconstructionStage.Completed
+                                : MultiSessionHistoricalReconstructionStage.Persistence,
+                            LastCompletedStage = completed
+                                ? MultiSessionHistoricalReconstructionStage.Persistence
+                                : existing.LastCompletedStage,
+                            PersistenceStarted = true,
+                            PersistenceCompleted = completed,
+                            PersistenceFailureCode = failureCode
+                        }
+                    }
+                };
             }
         }
 

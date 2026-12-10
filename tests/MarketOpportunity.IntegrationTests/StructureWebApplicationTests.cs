@@ -870,6 +870,108 @@ public sealed class StructureWebApplicationTests
     }
 
     [Fact]
+    public async Task Timed_out_structural_context_exposes_completed_and_unfinished_sessions()
+    {
+        await using var factory = new StructureApplicationFactory();
+        using var client = factory.CreateClient();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var state = factory.Services.GetRequiredService<ScannerState>();
+        var timedOut = CreateStructuralResult(
+            "TIMEOUT-EVIDENCE",
+            "timeout-session",
+            MultiSessionStructuralTrendState.Insufficient,
+            MultiSessionHistoricalReconstructionStatus.TimedOut,
+            availableAssessment: false);
+        var sessions = timedOut.Outcome.HistoricalSessions!
+            .Select((session, index) => index < 2
+                ? session with
+                {
+                    Relationship = $"D-{3 - index}",
+                    Stage = MultiSessionHistoricalReconstructionStage.Completed,
+                    LastCompletedStage =
+                        MultiSessionHistoricalReconstructionStage.SessionCompactReduction,
+                    TerminalStatus = MultiSessionHistoricalReconstructionStatus.Available,
+                    PagesProcessed = 2,
+                    RecordsProcessed = 13,
+                    DuplicateRecordsIgnored = 2,
+                    CompletedSummaryExists = true
+                }
+                : session with
+                {
+                    Relationship = "D-1",
+                    Stage = MultiSessionHistoricalReconstructionStage.HistoricalRetrieval,
+                    LastCompletedStage =
+                        MultiSessionHistoricalReconstructionStage.SessionCompactReduction,
+                    TerminalStatus = MultiSessionHistoricalReconstructionStatus.TimedOut,
+                    TerminalReason = "D-1 historical retrieval timed out.",
+                    Completeness = StructuralSessionCompleteness.Insufficient,
+                    DeclaresCompleteCoverage = false,
+                    HasKnownGaps = false,
+                    High = null,
+                    Low = null,
+                    PivotCount = null,
+                    CompactPivotEstimatedBytes = null,
+                    PagesProcessed = null,
+                    RecordsProcessed = null,
+                    DuplicateRecordsIgnored = null,
+                    CompletedSummaryExists = false
+                })
+            .ToArray();
+        state.CompleteMultiSessionStructuralWarmup(timedOut with
+        {
+            Outcome = timedOut.Outcome with
+            {
+                HistoricalSessions = sessions,
+                Progress = new MultiSessionHistoricalReconstructionProgress(
+                    MultiSessionHistoricalReconstructionStage.HistoricalRetrieval,
+                    MultiSessionHistoricalReconstructionStage.SessionCompactReduction,
+                    "D-1",
+                    "D1",
+                    2,
+                    false,
+                    false,
+                    false,
+                    false)
+            }
+        });
+
+        using var response = await client.GetAsync(
+            "/api/v1/symbols/TIMEOUT-EVIDENCE/structural-context?sessionId=timeout-session",
+            timeout.Token);
+        using var json = JsonDocument.Parse(
+            await response.Content.ReadAsStringAsync(timeout.Token));
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("TimedOut", json.RootElement.GetProperty("status").GetString());
+        Assert.Equal(
+            "HistoricalRetrieval",
+            json.RootElement.GetProperty("progress").GetProperty("currentStage").GetString());
+        var historicalSessions = json.RootElement
+            .GetProperty("historicalSessions")
+            .EnumerateArray()
+            .ToArray();
+        Assert.Equal(3, historicalSessions.Length);
+        Assert.True(
+            historicalSessions[0].GetProperty("completedSummaryExists").GetBoolean());
+        Assert.Equal(
+            JsonValueKind.Null,
+            historicalSessions[^1].GetProperty("recordsProcessed").ValueKind);
+        Assert.Empty(
+            json.RootElement.GetProperty("supportZones").EnumerateArray().ToArray());
+        Assert.Equal(
+            "Insufficient",
+            json.RootElement.GetProperty("trend").GetProperty("state").GetString());
+
+        var panel = ExtractStructuralPanelForSymbol(
+            await client.GetStringAsync("/", timeout.Token),
+            "TIMEOUT-EVIDENCE");
+        Assert.Contains("HistoricalRetrieval", panel);
+        Assert.Contains("completed sessions: 2", panel);
+        Assert.Contains("records Unknown", panel);
+        Assert.DoesNotContain("Bullish", panel);
+        Assert.DoesNotContain("Bearish", panel);
+    }
+
+    [Fact]
     public async Task Structural_dashboard_renders_every_trend_state_without_trading_language()
     {
         await using var factory = new StructureApplicationFactory();

@@ -231,7 +231,8 @@ public sealed record MultiSessionStructuralWarmupOutcome(
     MultiSessionHistoricalReconstructionAccounting? Accounting,
     DateTimeOffset StartedAtUtc,
     DateTimeOffset CompletedAtUtc,
-    IReadOnlyList<MultiSessionHistoricalSessionProjection>? HistoricalSessions = null);
+    IReadOnlyList<MultiSessionHistoricalSessionProjection>? HistoricalSessions = null,
+    MultiSessionHistoricalReconstructionProgress? Progress = null);
 
 public sealed record MultiSessionStructuralWarmupResult(
     MultiSessionStructuralAssessment? Assessment,
@@ -450,26 +451,24 @@ public sealed class MultiSessionStructuralContextProvider(
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            return Terminal(
+            return TerminalWithImmediatePrior(
                 scope,
                 MultiSessionHistoricalReconstructionStatus.Cancelled,
                 "A.2.6 structural warm-up was cancelled after D-1 evidence became available.",
                 prior.Outcome.CalendarId,
-                ReconstructionSessionIds(prior),
-                null,
+                prior.ImmediatePriorStructuralEvidence,
                 startedAt,
                 _timeProvider.GetUtcNow());
         }
         catch (Exception exception) when (
             exception is ArgumentException or InvalidOperationException or InvalidDataException)
         {
-            return Terminal(
+            return TerminalWithImmediatePrior(
                 scope,
                 MultiSessionHistoricalReconstructionStatus.ReconstructionFailure,
                 $"A.2.6 structural reconstruction failed ({exception.GetType().Name}).",
                 prior.Outcome.CalendarId,
-                ReconstructionSessionIds(prior),
-                null,
+                prior.ImmediatePriorStructuralEvidence,
                 startedAt,
                 _timeProvider.GetUtcNow());
         }
@@ -493,8 +492,19 @@ public sealed class MultiSessionStructuralContextProvider(
                 startedAt,
                 completedAt,
                 reconstruction.Sessions
-                    .Select(StructuralContextReadModelFactory.ProjectSession)
-                    .ToArray()));
+                    .Select(session =>
+                    {
+                        var progress = reconstruction.SessionProgress
+                            .FirstOrDefault(item =>
+                                item.SessionId.Equals(
+                                    session.SessionId,
+                                    StringComparison.Ordinal));
+                        return StructuralContextReadModelFactory.ProjectSession(
+                            session,
+                            progress);
+                    })
+                    .ToArray(),
+                reconstruction.Progress));
     }
 
     private static MultiSessionHistoricalReconstructionStatus MapPriorStatus(
@@ -548,7 +558,9 @@ public sealed class MultiSessionStructuralContextProvider(
         IReadOnlyList<string> historicalSessionIds,
         MultiSessionHistoricalReconstructionAccounting? accounting,
         DateTimeOffset startedAtUtc,
-        DateTimeOffset completedAtUtc) =>
+        DateTimeOffset completedAtUtc,
+        IReadOnlyList<MultiSessionHistoricalSessionProjection>? historicalSessions = null,
+        MultiSessionHistoricalReconstructionProgress? progress = null) =>
         new(
             null,
             new MultiSessionStructuralWarmupOutcome(
@@ -559,7 +571,96 @@ public sealed class MultiSessionStructuralContextProvider(
                 historicalSessionIds,
                 accounting,
                 startedAtUtc,
-                completedAtUtc));
+                completedAtUtc,
+                historicalSessions,
+                progress));
+
+    private static MultiSessionStructuralWarmupResult TerminalWithImmediatePrior(
+        MultiSessionStructuralWarmupScope scope,
+        MultiSessionHistoricalReconstructionStatus status,
+        string reason,
+        string? calendarId,
+        ImmediatePriorStructuralEvidence? immediatePrior,
+        DateTimeOffset startedAtUtc,
+        DateTimeOffset completedAtUtc)
+    {
+        if (immediatePrior is null)
+        {
+            return Terminal(
+                scope,
+                status,
+                reason,
+                calendarId,
+                [],
+                null,
+                startedAtUtc,
+                completedAtUtc);
+        }
+
+        var summary = immediatePrior.ToSummary(scope.Symbol, previousSessionId: null);
+        var progress = new MultiSessionHistoricalSessionProgress(
+            "D-1",
+            summary.SessionId,
+            MultiSessionHistoricalReconstructionStage.Completed,
+            MultiSessionHistoricalReconstructionStage.SessionCompactReduction,
+            MultiSessionHistoricalReconstructionStatus.Available,
+            null,
+            immediatePrior.PagesRetrieved,
+            immediatePrior.NormalizedRecordsProcessed,
+            immediatePrior.DuplicateRecordsIgnored,
+            summary.CompactPivots?.Pivots.Count ?? summary.ConfirmablePivots.Count,
+            summary.CompactPivots?.EstimatedBytes ?? 0,
+            null,
+            true);
+        var compactPivots = summary.CompactPivots?.Pivots.Count
+            ?? summary.ConfirmablePivots.Count;
+        var compactBytes = summary.CompactPivots?.EstimatedBytes ?? 0;
+        var accounting = new MultiSessionHistoricalReconstructionAccounting(
+            0,
+            0,
+            immediatePrior.PagesRetrieved,
+            immediatePrior.NormalizedRecordsProcessed,
+            immediatePrior.DuplicateRecordsIgnored,
+            0,
+            compactPivots,
+            compactPivots,
+            compactPivots,
+            compactBytes,
+            compactPivots + 6,
+            1,
+            [immediatePrior.NormalizedRecordsProcessed],
+            [compactPivots],
+            [compactBytes]);
+        return Terminal(
+            scope with
+            {
+                HistoricalProvider = immediatePrior.HistoricalProvider,
+                HistoricalFeed = immediatePrior.HistoricalFeed,
+                HistoricalSourceKind = immediatePrior.HistoricalSourceKind
+            },
+            status,
+            reason,
+            calendarId,
+            [summary.SessionId],
+            accounting,
+            startedAtUtc,
+            completedAtUtc,
+            [
+                StructuralContextReadModelFactory.ProjectSession(
+                    summary,
+                    progress)
+            ],
+            new MultiSessionHistoricalReconstructionProgress(
+                MultiSessionHistoricalReconstructionStage.AwaitingSession,
+                MultiSessionHistoricalReconstructionStage.SessionCompactReduction,
+                "D-2",
+                null,
+                1,
+                false,
+                false,
+                false,
+                false));
+    }
 
     private void CancelObsolete(WarmupKey active)
     {
@@ -625,7 +726,18 @@ public sealed class MultiSessionStructuralContextProvider(
             [],
             null,
             startedAtUtc,
-            startedAtUtc);
+            startedAtUtc,
+            [],
+            new MultiSessionHistoricalReconstructionProgress(
+                MultiSessionHistoricalReconstructionStage.Pending,
+                null,
+                null,
+                null,
+                0,
+                false,
+                false,
+                false,
+                false));
 
     private sealed record WarmupKey(
         string Symbol,
