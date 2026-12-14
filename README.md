@@ -8,6 +8,14 @@ A .NET 10 modular-monolith decision-support scanner for US equities/ETFs. The ap
 
 The configured-universe eight-symbol run is now validated for bounded completion: **55,137/55,137** events persisted over a 600-second request, `drainStatus=Completed`, zero remaining events, exit 0, and launcher success. Warm-up concurrency defaults to two, scanner event persistence uses indexed batch-time-range identity reads, the long-lived EF context is cleared after each save, and MarketSituation candidate writes are dispatched through a bounded serial background queue. This run still saturated the 5,000-event channel during startup and reached multi-minute queue age before recovery; it proves durable delayed-mode operation, not zero-lag tracking.
 
+### Current product usefulness
+
+This is a validated deterministic analysis and evidence platform, not yet a calibrated end-to-end day-trading workflow. The only implemented setup detector is Momentum Continuation. The app can pin one immutable hypothetical candidate plan and describe its approach to entry, entry alignment, structural invalidation, and target geometry, but it does not yet implement a structure-pullback/swing-continuation detector or a concise post-entry hypothetical target/invalidation scenario state.
+
+The dashboard includes separate market data, structure, prior-session, multi-session, MarketSituation, MarketReaction, TradePlan, and pre-trade-readiness views. This separation preserves analytical provenance, but candidate absence can currently dominate the overview even when useful structural context exists. [ADR-014](./docs/adr/ADR-014-structural-decision-context.md) proposes a bounded composed UX; it is not implemented.
+
+All readiness and candidate geometry describe market conditions around a hypothetical plan. The application does not know whether the user entered or exited, does not track a position, and does not place orders. Current thresholds are provisional development policy unless documented otherwise; implementation completeness is not evidence of trading profitability.
+
 ## Architecture overview
 
 ```text

@@ -34,6 +34,8 @@ Start with a configurable small universe, approximately 20 liquid symbols for de
 
 The initial product does not require machine learning. It should be useful as a transparent rules-based intraday analyst while simultaneously creating trustworthy data for later research.
 
+For parity with current implementation, "analytical infrastructure complete" does not by itself mean the trader-facing Milestone A workflow is complete. The current product has one detector, descriptive structural evidence, immutable hypothetical TradePlan geometry, and pre-entry readiness. A practical intraday swing workflow still requires a separately approved structure-pullback/swing-continuation detector and explicit monitoring of an immutable hypothetical candidate through target, invalidation, expiry, or session end. Current checkpoint authorization and validation remain in [PROJECT_STATUS.md](./PROJECT_STATUS.md) and [VALIDATION_SUMMARY.md](./VALIDATION_SUMMARY.md); this roadmap does not independently mark those checkpoints complete.
+
 ## Milestone B: Research Platform
 
 ```text
@@ -312,6 +314,21 @@ A candidate TradePlan answers: **“If this setup were traded, what is its struc
 - SQL Server persistence keyed by immutable `PlanId`.
 
 The current `trade-plan-v1` derives these values from confirmed structure. `PlanDefined` means the geometry is calculable; it does not mean “entry ready.” No synthetic levels or minimum reward/risk cutoff may be invented.
+
+## 4.13 Milestone A day-trading usability gap
+
+A complete decision-support experience for simple intraday swings must compose, without collapsing:
+
+1. trusted current data and exact session scope;
+2. a versioned setup with supporting evidence, contradictions, and vetoes;
+3. a pinned hypothetical entry reference/zone, invalidation, and structural target;
+4. approach and entry-condition alignment;
+5. hypothetical scenario progress after an entry condition is observed;
+6. immutable event-time terminal outcome at target, invalidation, expiry, or session end.
+
+The target Milestone A boundary remains read-only. A scenario becoming active means the market met the candidate plan's entry conditions; it does not mean the user entered. The application must not infer quantity, fill, ownership, realized/unrealized P/L, broker state, or an actual exit. "Exit" in this decision-support workflow means that the pinned hypothetical plan reached its target, invalidation, expiry, or another approved terminal boundary.
+
+Structural Decision Context is the proposed presentation layer for composing existing evidence without creating a signal or analytical dependency. It remains proposed in [ADR-014](./docs/adr/ADR-014-structural-decision-context.md). The existing Momentum Continuation detector remains the only implemented detector; structure pullback / swing continuation requires a new approved, versioned detector contract and focused replay/geometry tests before implementation.
 
 ---
 
@@ -818,8 +835,10 @@ Fixture remains the offline default. Optional Alpaca and Massive live adapters m
 - Ranked list and detail view.
 - Feed-health presentation.
 - Watchlist/filters as needed.
+- Bounded structural decision context that remains useful without a tracked candidate.
+- A coherent hypothetical candidate lifecycle from watch/approach/entry alignment through plan target, invalidation, expiry, or session end.
 
-**Exit:** a user can monitor current qualified, watch, and avoid states live and understand why.
+**Exit:** a user can identify a qualified or watch setup, understand its evidence and data quality, see its pinned hypothetical entry/invalidation/target geometry, and monitor the deterministic plan outcome without the application inferring a position or trade.
 
 **STOP AND EVALUATE MILESTONE A HERE.**
 

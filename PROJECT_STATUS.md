@@ -4,6 +4,12 @@
 **A.2.6 Structural Significance + Multi-Session Trend Context:** IN PROGRESS / BATCH 5 BLOCKED
 **Updated:** 2026-12-09
 
+## Current product usefulness
+
+The application is a validated analytical infrastructure and evidence prototype, but it is not yet a calibrated end-to-end day-trading workflow. It has one implemented setup detector (`Momentum Continuation`), immutable hypothetical TradePlan geometry, tracked-candidate selection, and pre-trade readiness through `EntryReady`. It does not yet provide a separately versioned structure-pullback/swing-continuation detector or a concise hypothetical post-entry target/invalidation monitoring state.
+
+The next product-usability checkpoint must remain decision support: no broker, order, holdings, position, fill, realized P/L, or actual-entry assertion. `EntryReady` and any later target/invalidation result describe conditions around an immutable hypothetical candidate plan, not a user's trade. The proposed Structural Decision Context UX is documented in ADR-014 but is not implemented or authorized solely by that design.
+
 ## Milestones
 
 - **A.1 Live Scanner Validation:** COMPLETE
