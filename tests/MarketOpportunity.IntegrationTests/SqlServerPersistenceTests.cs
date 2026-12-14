@@ -91,6 +91,61 @@ public sealed class SqlServerPersistenceTests
     }
 
     [Fact]
+    public async Task Live_scanner_store_deduplicates_large_batches_with_bounded_identity_reads()
+    {
+        var connectionString = GetTestConnectionString();
+        var token = Guid.NewGuid().ToString("N")[..16];
+        var symbol = $"BND{token}";
+        var sessionId = $"bounded-session-{token}";
+        var configuration = new ScannerConfiguration
+        {
+            Version = $"bounded-config-{token}",
+            FeatureSetVersion = $"bounded-features-{token}"
+        };
+        var start = new DateTimeOffset(2026, 12, 14, 14, 30, 0, TimeSpan.Zero);
+        var events = Enumerable.Range(0, 501)
+            .Select(index => (MarketEvent)new TradeEvent(
+                symbol,
+                sessionId,
+                start.AddMilliseconds(index),
+                start.AddMilliseconds(index),
+                "BoundedFixture",
+                index.ToString(),
+                100m + index / 1000m,
+                10))
+            .ToArray();
+        var analysis = Analyze(events, configuration);
+        var schemaReady = false;
+        try
+        {
+            await using (var setupContext = CreateContext(connectionString))
+            {
+                if (!await setupContext.Database.EnsureCreatedAsync())
+                {
+                    await setupContext.Database.MigrateAsync();
+                }
+            }
+            schemaReady = true;
+
+            await Persist(connectionString, configuration, events, analysis);
+            await Persist(connectionString, configuration, events, analysis);
+
+            await using var verifyContext = CreateContext(connectionString);
+            Assert.Equal(
+                events.Length,
+                await verifyContext.MarketEvents.CountAsync(
+                    item => item.Symbol == symbol && item.SessionId == sessionId));
+        }
+        finally
+        {
+            if (schemaReady)
+            {
+                await Cleanup(connectionString, [symbol], configuration.Version, configuration.Version);
+            }
+        }
+    }
+
+    [Fact]
     public async Task Market_situation_history_is_immutable_idempotent_and_round_trips()
     {
         var connectionString = GetTestConnectionString();

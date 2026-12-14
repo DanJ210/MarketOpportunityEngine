@@ -7,6 +7,7 @@ namespace MarketOpportunity.Infrastructure;
 
 public sealed class EfScannerStore(MarketOpportunityDbContext dbContext) : IScannerStore
 {
+    private const int IdentityLookupBatchSize = 500;
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     public async Task PersistRunAsync(
@@ -50,17 +51,18 @@ public sealed class EfScannerStore(MarketOpportunityDbContext dbContext) : IScan
             .GroupBy(item => item.Identity, StringComparer.Ordinal)
             .Select(group => group.First())
             .ToArray();
-        var firstEventTimeUtc = incomingEvents.Min(item => item.Event.EventTimeUtc);
-        var lastEventTimeUtc = incomingEvents.Max(item => item.Event.EventTimeUtc);
-        var existingIdentities = await dbContext.MarketEvents
-            .AsNoTracking()
-            .Where(item => item.Symbol == featureSnapshot.Symbol
-                && item.SessionId == featureSnapshot.SessionId
-                && item.EventTimeUtc >= firstEventTimeUtc
-                && item.EventTimeUtc <= lastEventTimeUtc)
-            .Select(item => item.EventIdentity)
-            .ToListAsync(cancellationToken);
-        var existingIdentitySet = existingIdentities.ToHashSet(StringComparer.Ordinal);
+        var existingIdentitySet = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var identityBatch in incomingEvents
+                     .Select(item => item.Identity)
+                     .Chunk(IdentityLookupBatchSize))
+        {
+            var existingIdentities = await dbContext.MarketEvents
+                .AsNoTracking()
+                .Where(item => identityBatch.Contains(item.EventIdentity))
+                .Select(item => item.EventIdentity)
+                .ToListAsync(cancellationToken);
+            existingIdentitySet.UnionWith(existingIdentities);
+        }
         foreach (var item in incomingEvents)
         {
             if (!existingIdentitySet.Add(item.Identity))
