@@ -233,3 +233,12 @@ A tracked candidate pins one immutable `PlanDefined` plan per symbol/session; th
 - [docs/providers/](./docs/providers/): provider protocol references and current adapter limitations.
 - [docs/archive/VALIDATION_HISTORY.md](./docs/archive/VALIDATION_HISTORY.md): detailed chronological validation, troubleshooting, and superseded-checkpoint archive; not routine development context.
 - [scripts/](./scripts/): opt-in live validation tooling.
+
+## Copilot CLI workflows
+
+The repository includes two project-level Copilot customizations:
+
+- `.github/skills/checkpoint-closeout/SKILL.md` (`checkpoint-closeout`) makes an approved batch or checkpoint closeout follow the same acceptance boundary, focused validation, SQL guards, evidence, and documentation reconciliation. Invoke it with a prompt such as `Use the checkpoint-closeout skill to validate and close Batch 5 without changing live settings.`
+- `.github/agents/market-validation.agent.md` (`market-validation`) provides a read-only validation specialist for focused tests, guarded SQL checks, builds, hosted evidence, authorized live-launcher evidence, and status contradictions. Select it with `/agent` or name it directly in a prompt.
+
+Neither customization authorizes a roadmap item or a live provider run by itself. The existing architectural approval and configuration safeguards still apply.
