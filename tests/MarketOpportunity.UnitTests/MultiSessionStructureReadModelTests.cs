@@ -345,7 +345,7 @@ public sealed class MultiSessionStructureReadModelTests
                 zone.RepresentativeObservations.Count + zone.OmittedObservationCount));
     }
 
-    private static MultiSessionStructuralWarmupResult CreateResult(
+    internal static MultiSessionStructuralWarmupResult CreateResult(
         MultiSessionStructuralTrendState trendState,
         MultiSessionHistoricalReconstructionStatus status,
         bool availableAssessment = true,

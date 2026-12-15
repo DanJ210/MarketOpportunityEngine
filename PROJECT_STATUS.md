@@ -1,14 +1,14 @@
 # Current Project Status
 
-**Current checkpoint:** All-symbol live throughput hardening: COMPLETE. MarketSituation correction is COMPLETE; A.2.6 Batches 1-4 are COMPLETE and Batch 5 is BLOCKED pending a meaningful regular-session rerun.
+**Current checkpoint:** All-symbol live throughput hardening: COMPLETE. MarketSituation correction is COMPLETE; A.2.6 Batches 1-4 are COMPLETE and Batch 5 is BLOCKED after a corrected meaningful rerun produced only terminal timeouts. A.2.7 Structural Decision Context Batch 1 is COMPLETE; Batch 2 Blazor composition is the next approved usability slice.
 **A.2.6 Structural Significance + Multi-Session Trend Context:** IN PROGRESS / BATCH 5 BLOCKED
-**Updated:** 2026-12-09
+**Updated:** 2026-12-14
 
 ## Current product usefulness
 
 The application is a validated analytical infrastructure and evidence prototype, but it is not yet a calibrated end-to-end day-trading workflow. It has one implemented setup detector (`Momentum Continuation`), immutable hypothetical TradePlan geometry, tracked-candidate selection, and pre-trade readiness through `EntryReady`. It does not yet provide a separately versioned structure-pullback/swing-continuation detector or a concise hypothetical post-entry target/invalidation monitoring state.
 
-The next product-usability checkpoint must remain decision support: no broker, order, holdings, position, fill, realized P/L, or actual-entry assertion. `EntryReady` and any later target/invalidation result describe conditions around an immutable hypothetical candidate plan, not a user's trade. The proposed Structural Decision Context UX is documented in ADR-014 but is not implemented or authorized solely by that design.
+The next product-usability checkpoint must remain decision support: no broker, order, holdings, position, fill, realized P/L, or actual-entry assertion. `EntryReady` and any later target/invalidation result describe conditions around an immutable hypothetical candidate plan, not a user's trade. A.2.7 Structural Decision Context Batch 1 adds the approved bounded read-model/API projection; the Blazor overview composition remains a separate, unimplemented Batch 2.
 
 ## Milestones
 
@@ -23,6 +23,8 @@ The next product-usability checkpoint must remain decision support: no broker, o
 - **A.2.6 Structural Significance + Multi-Session Trend Context:** IN PROGRESS
 - **MarketSituation provenance + persistence correction:** COMPLETE
 - **All-symbol live throughput hardening:** COMPLETE
+- **A.2.7 Structural Decision Context Batch 1 - projection/API:** COMPLETE
+- **A.2.7 Structural Decision Context Batch 2 - Blazor composition:** NEXT
 
 **A.2.4b internal batch status:**
 
@@ -44,7 +46,7 @@ The next product-usability checkpoint must remain decision support: no broker, o
 - **Batch 2 - Bounded Multi-Session Historical Reconstruction:** COMPLETE (offline compact/equivalence closeout)
 - **Batch 3 - Production Pipeline + Immutable Persistence:** COMPLETE
 - **Batch 4 - API + Blazor + Compatibility:** COMPLETE
-- **Batch 5 - Final Validation + Documentation/Checkpoint Closeout:** IN PROGRESS / BLOCKED — LIVE RERUN REQUIRED
+- **Batch 5 - Final Validation + Documentation/Checkpoint Closeout:** IN PROGRESS / BLOCKED — AVAILABLE RESULT OR OWNER DISPOSITION REQUIRED
 
 **Corrective internal batch status:**
 
@@ -54,7 +56,12 @@ The next product-usability checkpoint must remain decision support: no broker, o
 - **Correction Batch 4 - Operational Hardening + Launcher/Host Consequences:** COMPLETE
 - **Correction Batch 5 - Sustained Host + Bounded Live Validation/Final Closeout:** COMPLETE
 
-**Immediate next task:** Rerun A.2.6 during the next meaningful regular-session window to distinguish the exact terminal stage with the implemented completed-evidence preservation. Do not change the 120-second reconstruction timeout, analytical rules, queue, SQL, provider, or concurrency settings. Proposed Structural Decision Context UX is documented in ADR-014 but is not implemented or authorized as a checkpoint yet.
+**A.2.7 internal batch status:**
+
+- **Batch 1 - Bounded projection/API:** COMPLETE
+- **Batch 2 - Blazor overview composition:** NEXT / NOT IMPLEMENTED
+
+**Immediate next task:** Implement A.2.7 Batch 2 under ADR-014: use the new bounded decision-context API/read model to replace “NO TRACKED CANDIDATE” as the Blazor overview's primary state while retaining distinct detailed sections. A.2.6 remains independently blocked: the corrected 2026-12-14 live rerun preserved exact terminal evidence but all seven scopes timed out. Close A.2.6 only after an Available three-session result or explicit owner disposition of the preserved terminal outcome; do not change the 120-second timeout, analytical rules, queue, SQL, provider, or concurrency settings.
 
 ## Current state
 
@@ -170,6 +177,6 @@ The approved implementation is divided into four batches, all COMPLETE: **Batch 
 
 **Immediate next task:** During the next meaningful regular-session window, rerun only the approved bounded A.2.6 closeout and inspect the corrected per-session/stage diagnostics. Do not tune analytical, queue, timeout, SQL, provider, or persistence behavior to force success. Corrective Batch 5, prior bounded live validation, and A.2.6 Batches 1-4 remain complete.
 
-**Current blockers:** A.2.6 Batch 5 is BLOCKED / LIVE RERUN REQUIRED. The completed-state preservation correction passes offline and hosted deterministic validation, but the last regular-session run still classified PATH 4B — PRODUCT DEFECT and no corrected live run has occurred. The configured-universe infrastructure result also remains delayed-mode evidence, not zero-lag market-day proof.
+**Current blockers:** A.2.6 Batch 5 is BLOCKED / MEANINGFUL TERMINAL RESULT REQUIRES DISPOSITION. The 2026-12-14 corrected run completed cleanly and preserved exact D-3/D-2/D-1 state, but every scope timed out before an Available assessment: AAPL and SPY retained complete D-1/D-2 summaries, while five scopes lacked usable D-1. A separate bounded regular-session AAPL-or-smaller retry may produce Available evidence, but extending overall application duration alone will not extend the fixed 120-second A.2.6 deadline. The configured-universe infrastructure result is also delayed-mode evidence, not zero-lag market-day proof.
 
 Live-gap recovery, outcome tracking, backtesting, ML/ONNX inference, broker integration, and order execution remain outside approved scope. See the [product roadmap](./PRODUCT_ROADMAP.md) for durable direction and boundaries.

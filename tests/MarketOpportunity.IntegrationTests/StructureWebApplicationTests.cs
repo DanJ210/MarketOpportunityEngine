@@ -18,6 +18,64 @@ namespace MarketOpportunity.IntegrationTests;
 public sealed class StructureWebApplicationTests
 {
     [Fact]
+    public async Task Hosted_decision_context_api_projects_fixture_evidence_without_analytics_changes()
+    {
+        await using var factory = new StructureApplicationFactory(useFixtureSource: true);
+        using var client = factory.CreateClient();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        JsonDocument? contexts = null;
+        while (contexts is null && !timeout.IsCancellationRequested)
+        {
+            using var response = await client.GetAsync(
+                "/api/v1/decision-contexts",
+                timeout.Token);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            var document = JsonDocument.Parse(
+                await response.Content.ReadAsStringAsync(timeout.Token));
+            if (document.RootElement.GetArrayLength() > 0)
+            {
+                contexts = document;
+                break;
+            }
+
+            document.Dispose();
+            await Task.Delay(50, timeout.Token);
+        }
+
+        Assert.NotNull(contexts);
+        using (contexts)
+        {
+            var first = contexts.RootElement.EnumerateArray().First();
+            var symbol = first.GetProperty("symbol").GetString();
+            var sessionId = first.GetProperty("currentSessionId").GetString();
+            Assert.Equal(
+                StructuralDecisionContextReadModelFactory.DefinitionVersion,
+                first.GetProperty("definitionVersion").GetString());
+            Assert.NotEqual(
+                "NO TRACKED CANDIDATE",
+                first.GetProperty("primaryStatus").GetString());
+            Assert.True(first.TryGetProperty("dataHealth", out _));
+            Assert.True(first.TryGetProperty("opportunity", out _));
+            Assert.False(first.TryGetProperty("compactPivots", out _));
+            Assert.False(first.TryGetProperty("candidateSet", out _));
+            Assert.True(
+                Encoding.UTF8.GetByteCount(contexts.RootElement.GetRawText())
+                < StructuralDecisionContextReadModelFactory.MaximumSerializedBytes * 8);
+
+            using var detail = await client.GetAsync(
+                $"/api/v1/symbols/{symbol}/decision-context?sessionId={sessionId}",
+                timeout.Token);
+            using var detailJson = JsonDocument.Parse(
+                await detail.Content.ReadAsStringAsync(timeout.Token));
+            Assert.Equal(HttpStatusCode.OK, detail.StatusCode);
+            Assert.Equal(symbol, detailJson.RootElement.GetProperty("symbol").GetString());
+            Assert.Equal(
+                sessionId,
+                detailJson.RootElement.GetProperty("currentSessionId").GetString());
+        }
+    }
+
+    [Fact]
     public async Task Forensic_candidate_api_pages_bounded_immutable_evidence()
     {
         await using var factory = new StructureApplicationFactory(useFixtureSource: true);

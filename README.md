@@ -4,7 +4,7 @@ A .NET 10 modular-monolith decision-support scanner for US equities/ETFs. The ap
 
 ## Current milestone
 
-**A.2.5 Live Prior-Session Historical Context: COMPLETE. MarketSituation provenance + persistence correction: COMPLETE. A.2.6 Batches 1-4: COMPLETE; Batch 5: BLOCKED / LIVE RERUN REQUIRED.** The completed-state preservation correction passes deterministic offline and hosted validation: terminal timeout, cancellation, or later-stage failure no longer replaces successfully reconstructed D-3/D-2/D-1 evidence, and unfinished session accounting remains explicitly unknown. The 120-second A.2.6 reconstruction timeout, `multi-session-structure-v1`, `scanner-config-v20`, queue, SQL, provider, and decision layers remain unchanged. The last regular-session run still supplied no trustworthy per-session D-2/D-3 terminal state, so no corrected live rerun or A.2.6 closeout is claimed. See [PROJECT_STATUS.md](./PROJECT_STATUS.md), [ADR-013](./docs/adr/ADR-013-versioned-hybrid-market-situation-evidence.md), and [ADR-012](./docs/adr/ADR-012-structural-significance-and-multi-session-trend.md).
+**A.2.5 Live Prior-Session Historical Context: COMPLETE. MarketSituation provenance + persistence correction: COMPLETE. A.2.6 Batches 1-4: COMPLETE; Batch 5: BLOCKED. A.2.7 Structural Decision Context Batch 1: COMPLETE.** The completed-state preservation correction passes deterministic offline and hosted validation, and the 2026-12-14 live rerun preserved exact terminal D-3/D-2/D-1 state. All seven A.2.6 scopes still timed out without an Available assessment, so A.2.6 remains blocked; longer overall runtime does not extend its fixed 120-second historical reconstruction deadline. Batch 1 of A.2.7 adds bounded decision-context read-model/API projections without changing Blazor, analytics, persistence, provider behavior, or decision layers. See [PROJECT_STATUS.md](./PROJECT_STATUS.md), [ADR-014](./docs/adr/ADR-014-structural-decision-context.md), and [ADR-012](./docs/adr/ADR-012-structural-significance-and-multi-session-trend.md).
 
 The configured-universe eight-symbol run is now validated for bounded completion: **55,137/55,137** events persisted over a 600-second request, `drainStatus=Completed`, zero remaining events, exit 0, and launcher success. Warm-up concurrency defaults to two, scanner event persistence uses indexed batch-time-range identity reads, the long-lived EF context is cleared after each save, and MarketSituation candidate writes are dispatched through a bounded serial background queue. This run still saturated the 5,000-event channel during startup and reached multi-minute queue age before recovery; it proves durable delayed-mode operation, not zero-lag tracking.
 
@@ -12,7 +12,7 @@ The configured-universe eight-symbol run is now validated for bounded completion
 
 This is a validated deterministic analysis and evidence platform, not yet a calibrated end-to-end day-trading workflow. The only implemented setup detector is Momentum Continuation. The app can pin one immutable hypothetical candidate plan and describe its approach to entry, entry alignment, structural invalidation, and target geometry, but it does not yet implement a structure-pullback/swing-continuation detector or a concise post-entry hypothetical target/invalidation scenario state.
 
-The dashboard includes separate market data, structure, prior-session, multi-session, MarketSituation, MarketReaction, TradePlan, and pre-trade-readiness views. This separation preserves analytical provenance, but candidate absence can currently dominate the overview even when useful structural context exists. [ADR-014](./docs/adr/ADR-014-structural-decision-context.md) proposes a bounded composed UX; it is not implemented.
+The dashboard includes separate market data, structure, prior-session, multi-session, MarketSituation, MarketReaction, TradePlan, and pre-trade-readiness views. This separation preserves analytical provenance, but candidate absence can currently dominate the overview even when useful structural context exists. [ADR-014](./docs/adr/ADR-014-structural-decision-context.md) now has an implemented, bounded read-model/API in A.2.7 Batch 1; its Blazor overview composition remains unimplemented Batch 2.
 
 All readiness and candidate geometry describe market conditions around a hypothetical plan. The application does not know whether the user entered or exited, does not track a position, and does not place orders. Current thresholds are provisional development policy unless documented otherwise; implementation completeness is not evidence of trading profitability.
 
@@ -184,6 +184,8 @@ The separate Alpaca connectivity test project makes a network connection when cr
 
 - `GET /health`
 - `GET /api/v1/system/status`
+- `GET /api/v1/decision-contexts` (bounded current symbol/session context, including configured symbols with no opportunity)
+- `GET /api/v1/symbols/{symbol}/decision-context?sessionId={sessionId}` (`sessionId` is optional and exact when supplied)
 - `GET /api/v1/opportunities`
 - `GET /api/v1/opportunities/{id}`
 - `GET /api/v1/reactions?symbol={symbol}&sessionId={sessionId}` (both filters are optional; returns current scanner reaction projections)
@@ -193,6 +195,8 @@ The separate Alpaca connectivity test project makes a network connection when cr
 - `GET /api/v1/configuration/effective`
 
 Opportunity list and detail include the immutable analytical opportunity, current publication decision/reason, candidate TradePlan, a `readiness` read model for the tracked candidate, and compact `marketSituation` plus current `marketReactions`. The normal MarketSituation shape retains selected-level provenance and candidate counts but omits the complete losing-candidate universe. `readiness` remains null when no tracked candidate exists. The reactions endpoint filters the current scanner projection by optional symbol/session and does not query historical SQL assessments. The forensic endpoint is diagnostic/read-only, pages directly from normalized immutable evidence, and does not backfill legacy rows. The snapshot endpoint returns the versioned feature snapshot, including market-structure fields. `GET /api/v1/system/diagnostics` is available only in Development when opt-in validation diagnostics are enabled; it reports bounded terminal, duration, persistence, queue, and prior-session warm-up state and is not a normal trader-facing endpoint.
+
+The decision-context endpoints project only current in-memory evidence. They preserve exact scope and keep candidate absence secondary to data health, multi-session structure, current MarketSituation, and later reaction evidence. They are provider-free, SQL-free, bounded below 32 KiB per context, and do not create a signal, recommendation, position, or action.
 
 ## Dashboard
 

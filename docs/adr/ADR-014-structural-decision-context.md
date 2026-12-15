@@ -1,7 +1,7 @@
 # ADR-014: Structural Decision Context
 
-- **Status:** Proposed / NOT IMPLEMENTED
-- **Decision:** Replace readiness absence as the dashboard's primary summary with a bounded, projection-only Structural Decision Context that composes existing descriptive evidence without creating a trading decision, signal, score, probability, or analytical dependency.
+- **Status:** Accepted for A.2.7 Batch 1 projection/API; Batch 2 Blazor composition NOT IMPLEMENTED
+- **Decision:** Replace readiness absence as the primary symbol summary with a bounded, projection-only Structural Decision Context that composes existing descriptive evidence without creating a trading decision, signal, score, probability, or analytical dependency. Batch 1 authorizes the application read model and API only.
 
 ## Context
 
@@ -60,15 +60,15 @@ StructuralDecisionContextReadModel
 - The user can understand what the engine currently knows even when no candidate plan exists.
 - The primary experience remains descriptive and symbol/session based, while candidate tracking becomes an optional downstream fact.
 - Existing analytical, persisted, and deterministic identities remain unchanged.
-- A later implementation checkpoint must add focused precedence/API/UI tests, preserve no-opportunity access, prove bounded serialization/DOM behavior, and add no BUY/SELL action.
+- Batch 1 must add focused precedence/API tests, preserve no-opportunity access, prove bounded serialization, and add no BUY/SELL action. A separate Blazor batch remains responsible for DOM behavior and replacing the dashboard overview.
 - This proposal does not authorize implementation, calibration, new setup logic, role reversal, position/account state, broker/order integration, or A.2.6 model changes.
 
 ## Sequence
 
 1. Complete or explicitly block A.2.6 Batch 5 with the bounded terminal diagnostic evidence.
-2. Obtain owner approval for a new UX/read-model checkpoint under this ADR.
-3. Implement the projection/API first with equivalence and boundedness tests.
-4. Add the Blazor context summary while retaining the existing detailed sections.
-5. Validate no-candidate, pending, failure, Available trend, support/resistance, reaction, and tracked-readiness cases.
+2. Implement the approved Batch 1 projection/API with equivalence and boundedness tests.
+3. Close Batch 1 independently without claiming the Blazor UX is complete.
+4. Approve and implement Batch 2 for the Blazor context summary while retaining the existing detailed sections.
+5. Validate no-candidate, pending, failure, Available trend, support/resistance, reaction, and tracked-readiness cases across the separate batches.
 
 See [ADR-009](./ADR-009-market-situation-level-interaction.md), [ADR-010](./ADR-010-market-reaction-confirmation.md), [ADR-012](./ADR-012-structural-significance-and-multi-session-trend.md), [ADR-013](./ADR-013-versioned-hybrid-market-situation-evidence.md), [PROJECT_STATUS.md](../../PROJECT_STATUS.md), and [PRODUCT_ROADMAP.md](../../PRODUCT_ROADMAP.md).

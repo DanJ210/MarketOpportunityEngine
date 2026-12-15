@@ -237,6 +237,70 @@ if (app.Environment.IsDevelopment())
 
 app.MapHealthChecks("/health");
 app.MapGet("/api/v1/system/status", (ScannerState scanner) => Results.Ok(scanner.Read().Status));
+app.MapGet(
+    "/api/v1/decision-contexts",
+    (ScannerState scanner, IConfiguration configuration) =>
+    {
+        try
+        {
+            return Results.Ok(StructuralDecisionContextReadModelFactory.From(
+                scanner.Read(),
+                ConfiguredLiveSymbols(configuration)));
+        }
+        catch (InvalidOperationException exception)
+        {
+            return Results.Problem(
+                title: "Structural decision context too large",
+                detail: exception.Message,
+                statusCode: StatusCodes.Status413PayloadTooLarge,
+                extensions: new Dictionary<string, object?>
+                {
+                    ["code"] = "StructuralDecisionContextTooLarge"
+                });
+        }
+    })
+    .WithName("GetStructuralDecisionContexts")
+    .WithSummary("Read bounded current symbol/session decision-support context.")
+    .WithDescription(
+        "Projects current ScannerState evidence only, including symbols without an opportunity. " +
+        "It does not call providers, recompute analytics, or represent a position or trading action.");
+app.MapGet(
+    "/api/v1/symbols/{symbol}/decision-context",
+    (string symbol, string? sessionId, ScannerState scanner, IConfiguration configuration) =>
+    {
+        try
+        {
+            var contexts = StructuralDecisionContextReadModelFactory.From(
+                scanner.Read(),
+                ConfiguredLiveSymbols(configuration));
+            var context = contexts
+                .Where(item => item.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase))
+                .Where(item => sessionId is null
+                    || item.CurrentSessionId?.Equals(sessionId, StringComparison.Ordinal) == true)
+                .OrderByDescending(item => item.AsOfUtc)
+                .ThenByDescending(item => item.UpdatedAtUtc)
+                .FirstOrDefault();
+            return context is null
+                ? Results.NotFound()
+                : Results.Ok(context);
+        }
+        catch (InvalidOperationException exception)
+        {
+            return Results.Problem(
+                title: "Structural decision context too large",
+                detail: exception.Message,
+                statusCode: StatusCodes.Status413PayloadTooLarge,
+                extensions: new Dictionary<string, object?>
+                {
+                    ["code"] = "StructuralDecisionContextTooLarge"
+                });
+        }
+    })
+    .WithName("GetStructuralDecisionContext")
+    .WithSummary("Read bounded current decision-support context for one exact symbol/session.")
+    .WithDescription(
+        "Projects current ScannerState evidence only and preserves exact symbol/session scope. " +
+        "Candidate absence is secondary and no position or execution state is inferred.");
 if (app.Environment.IsDevelopment() && diagnosticEnabled)
 {
     app.MapGet("/api/v1/system/diagnostics", (LiveValidationDiagnostics diagnostics) =>
@@ -459,5 +523,12 @@ static StructuralContextSummaryReadModel? StructuralContextSummaryFor(
         ? null
         : StructuralContextReadModelFactory.Summary(structural);
 }
+
+static IReadOnlyList<string> ConfiguredLiveSymbols(IConfiguration configuration) =>
+    configuration["MarketData:Provider"]?.Equals(
+        "Fixture",
+        StringComparison.OrdinalIgnoreCase) == true
+        ? []
+        : MarketOpportunity.Infrastructure.ScannerUniverse.FromConfiguration(configuration);
 
 public partial class Program { }
