@@ -82,6 +82,27 @@ The engine analyzes market conditions and candidate opportunities; it does not n
 
 Inspect existing patterns and tests before editing; make focused changes and update directly affected current documentation. Use the smallest relevant tests, then build. Run tests/build/app-host verification sequentially. For analytical changes, test event ordering, duplicates, bounded state, vetoes, and future-event exclusion. For end-to-end changes, verify the hosted app and persisted results.
 
+Use the repository's established validation entry points:
+
+```powershell
+dotnet test tests\MarketOpportunity.UnitTests\MarketOpportunity.UnitTests.csproj
+dotnet test tests\MarketOpportunity.UnitTests\MarketOpportunity.UnitTests.csproj --filter "FullyQualifiedName~TestClassOrMethod"
+dotnet build MarketOpportunityEngine.sln
+pwsh -NoProfile -File .\scripts\Test-AlpacaValidation.ps1
+pwsh -NoProfile -File .\scripts\Start-AlpacaValidation.ps1 -Feed iex -PreflightOnly
+```
+
+For guarded SQL behavior, use the dedicated connection and integration-test filters documented in `README.md`; verify the exact target catalog independently before running them. A single test should use the narrowest stable `FullyQualifiedName` filter rather than rerunning the full suite.
+
+Validation evidence must include the exact command, process exit code, and explicit passed/failed/skipped counts when applicable. For launcher or hosted validation, require the sanitized artifact and the terminal outcome, drain, duration, and success/failure markers needed by the acceptance criteria. A no-output command, tool completion without a result summary, or source existence is not evidence; verify an output artifact or rerun with a result-producing invocation.
+
+### Live runs and process ownership
+
+- Do not open a provider connection for ordinary implementation, launcher-harness changes, or SQL/offline validation. Use `Test-AlpacaValidation.ps1` and `Start-AlpacaValidation.ps1 -PreflightOnly` unless the task explicitly authorizes a live-provider run and its scope.
+- Before building, hosting, or launching validation, inspect whether a relevant app, launcher, SQL operation, or test process is already active. Do not start a competing live run or build against its outputs.
+- Never stop, restart, or replace an existing process unless the current task launched it or the owner explicitly authorizes that exact process. Identify it by PID, preserve it, and report/wait when ownership or intent is uncertain.
+- Diagnose a failed live run from launcher exit, terminal outcome, queue/SQL diagnostics, drain state, and sanitized artifacts first. Do not change provider, feed, symbol scope, duration, timeout, queue, concurrency, cadence, analytical, scoring, or definition-version settings to make validation pass unless the approved task explicitly includes that tuning.
+
 Before any implementation task returns a checkpoint **COMPLETE**, verify this closeout gate:
 
 - required implementation exists and required focused tests pass;
