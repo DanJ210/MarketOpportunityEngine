@@ -10,6 +10,7 @@ public static class HistoricalBarDefinitions
     public const string AdjustmentPolicy = "raw";
     public const string SwingVersion = "historical-bar-swing-v1";
     public const string MultiSessionStructureVersion = "multi-session-structure-v2";
+    public const int MaximumInputObservationsPerExpectedInterval = 4;
     public static readonly TimeSpan Interval = TimeSpan.FromMinutes(1);
 }
 
@@ -30,6 +31,8 @@ public sealed record HistoricalBarSourceProvenance(
 
 public sealed class CanonicalHistoricalBar
 {
+    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
+
     public CanonicalHistoricalBar(
         string symbol,
         string sessionId,
@@ -45,8 +48,8 @@ public sealed class CanonicalHistoricalBar
         decimal? vwap,
         HistoricalBarSourceProvenance provenance)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(symbol);
-        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+        ValidateRequiredString(symbol, nameof(symbol));
+        ValidateRequiredString(sessionId, nameof(sessionId));
         ArgumentNullException.ThrowIfNull(provenance);
         ValidateProvenance(provenance);
         if (barStartUtc.Offset != TimeSpan.Zero
@@ -83,7 +86,7 @@ public sealed class CanonicalHistoricalBar
                 "Historical bar volume, trade count, and VWAP values cannot be negative or non-positive.");
         }
 
-        Symbol = symbol.Trim().ToUpperInvariant();
+        Symbol = symbol.ToUpperInvariant();
         SessionId = sessionId;
         TradingDate = tradingDate;
         BarStartUtc = barStartUtc;
@@ -121,16 +124,22 @@ public sealed class CanonicalHistoricalBar
     public string AdjustmentPolicy { get; }
     public string NormalizationVersion { get; }
     public string BarId { get; }
-    public DateTimeOffset EvidenceKnownAtUtc => BarEndUtc;
+    public DateTimeOffset IntervalCompletedAtUtc => BarEndUtc;
 
-    public bool IsAvailableAt(DateTimeOffset asOfUtc) =>
-        asOfUtc.ToUniversalTime() >= EvidenceKnownAtUtc;
+    public bool IsIntervalCompleteAt(DateTimeOffset asOfUtc) =>
+        asOfUtc.ToUniversalTime() >= IntervalCompletedAtUtc;
 
     internal static void ValidateProvenance(HistoricalBarSourceProvenance provenance)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(provenance.Provider);
-        ArgumentException.ThrowIfNullOrWhiteSpace(provenance.Feed);
-        ArgumentException.ThrowIfNullOrWhiteSpace(provenance.SourceKind);
+        ValidateRequiredString(provenance.Provider, nameof(provenance.Provider));
+        ValidateRequiredString(provenance.Feed, nameof(provenance.Feed));
+        ValidateRequiredString(provenance.SourceKind, nameof(provenance.SourceKind));
+        ValidateRequiredString(
+            provenance.AdjustmentPolicy,
+            nameof(provenance.AdjustmentPolicy));
+        ValidateRequiredString(
+            provenance.NormalizationVersion,
+            nameof(provenance.NormalizationVersion));
         if (!provenance.AdjustmentPolicy.Equals(
                 HistoricalBarDefinitions.AdjustmentPolicy,
                 StringComparison.Ordinal)
@@ -143,33 +152,98 @@ public sealed class CanonicalHistoricalBar
                 nameof(provenance));
         }
     }
+
+    internal static void ValidateRequiredString(string value, string parameterName)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(value, parameterName);
+        if (!value.Equals(value.Trim(), StringComparison.Ordinal))
+        {
+            throw new ArgumentException(
+                "Canonical historical bar identifiers cannot contain leading or trailing whitespace.",
+                parameterName);
+        }
+
+        try
+        {
+            StrictUtf8.GetByteCount(value);
+        }
+        catch (EncoderFallbackException exception)
+        {
+            throw new ArgumentException(
+                "Canonical historical bar identifiers must contain valid Unicode scalar values.",
+                parameterName,
+                exception);
+        }
+    }
 }
 
 public static class HistoricalBarIdentity
 {
+    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
+
+    public const string CanonicalEncodingVersion = "historical-bar-identity-encoding-v1";
+
     public static string Create(CanonicalHistoricalBar bar)
     {
         ArgumentNullException.ThrowIfNull(bar);
-        var canonical = string.Join(
-            "\u001f",
-            bar.NormalizationVersion,
-            bar.Symbol,
-            bar.SessionId,
-            bar.TradingDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
-            bar.BarStartUtc.UtcDateTime.Ticks.ToString(CultureInfo.InvariantCulture),
-            bar.BarEndUtc.UtcDateTime.Ticks.ToString(CultureInfo.InvariantCulture),
-            bar.Open.ToString("G29", CultureInfo.InvariantCulture),
-            bar.High.ToString("G29", CultureInfo.InvariantCulture),
-            bar.Low.ToString("G29", CultureInfo.InvariantCulture),
-            bar.Close.ToString("G29", CultureInfo.InvariantCulture),
-            bar.Volume?.ToString(CultureInfo.InvariantCulture) ?? "",
-            bar.TradeCount?.ToString(CultureInfo.InvariantCulture) ?? "",
-            bar.Vwap?.ToString("G29", CultureInfo.InvariantCulture) ?? "",
-            bar.Provider,
-            bar.Feed,
-            bar.SourceKind,
-            bar.AdjustmentPolicy);
-        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonical)));
+        return Convert.ToHexString(SHA256.HashData(CreateCanonicalEncoding(bar)));
+    }
+
+    public static byte[] CreateCanonicalEncoding(CanonicalHistoricalBar bar)
+    {
+        ArgumentNullException.ThrowIfNull(bar);
+        using var stream = new MemoryStream();
+        AppendString(stream, CanonicalEncodingVersion);
+        AppendString(stream, bar.NormalizationVersion);
+        AppendString(stream, bar.Symbol);
+        AppendString(stream, bar.SessionId);
+        AppendString(
+            stream,
+            bar.TradingDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+        AppendString(
+            stream,
+            bar.BarStartUtc.UtcDateTime.Ticks.ToString(CultureInfo.InvariantCulture));
+        AppendString(
+            stream,
+            bar.BarEndUtc.UtcDateTime.Ticks.ToString(CultureInfo.InvariantCulture));
+        AppendString(stream, bar.Open.ToString("G29", CultureInfo.InvariantCulture));
+        AppendString(stream, bar.High.ToString("G29", CultureInfo.InvariantCulture));
+        AppendString(stream, bar.Low.ToString("G29", CultureInfo.InvariantCulture));
+        AppendString(stream, bar.Close.ToString("G29", CultureInfo.InvariantCulture));
+        AppendNullableString(
+            stream,
+            bar.Volume?.ToString(CultureInfo.InvariantCulture));
+        AppendNullableString(
+            stream,
+            bar.TradeCount?.ToString(CultureInfo.InvariantCulture));
+        AppendNullableString(
+            stream,
+            bar.Vwap?.ToString("G29", CultureInfo.InvariantCulture));
+        AppendString(stream, bar.Provider);
+        AppendString(stream, bar.Feed);
+        AppendString(stream, bar.SourceKind);
+        AppendString(stream, bar.AdjustmentPolicy);
+        return stream.ToArray();
+    }
+
+    private static void AppendNullableString(Stream stream, string? value)
+    {
+        if (value is null)
+        {
+            stream.WriteByte((byte)'N');
+            stream.WriteByte((byte)';');
+            return;
+        }
+
+        AppendString(stream, value);
+    }
+
+    private static void AppendString(Stream stream, string value)
+    {
+        var bytes = StrictUtf8.GetBytes(value);
+        var prefix = $"S{bytes.Length.ToString(CultureInfo.InvariantCulture)}:";
+        stream.Write(Encoding.ASCII.GetBytes(prefix));
+        stream.Write(bytes);
     }
 }
 
@@ -191,7 +265,7 @@ public sealed class HistoricalBarSession
         int conflictingIntervalCount,
         HistoricalBarSessionCompleteness completeness,
         string completenessReason,
-        DateTimeOffset? evidenceKnownAtUtc,
+        DateTimeOffset? latestIntervalCompletedAtUtc,
         string definitionVersion)
     {
         Symbol = symbol;
@@ -209,7 +283,7 @@ public sealed class HistoricalBarSession
         ConflictingIntervalCount = conflictingIntervalCount;
         Completeness = completeness;
         CompletenessReason = completenessReason;
-        EvidenceKnownAtUtc = evidenceKnownAtUtc;
+        LatestIntervalCompletedAtUtc = latestIntervalCompletedAtUtc;
         DefinitionVersion = definitionVersion;
     }
 
@@ -228,12 +302,12 @@ public sealed class HistoricalBarSession
     public int ConflictingIntervalCount { get; }
     public HistoricalBarSessionCompleteness Completeness { get; }
     public string CompletenessReason { get; }
-    public DateTimeOffset? EvidenceKnownAtUtc { get; }
+    public DateTimeOffset? LatestIntervalCompletedAtUtc { get; }
     public string DefinitionVersion { get; }
 
-    public bool IsAvailableAt(DateTimeOffset asOfUtc) =>
+    public bool IsEventTimeCompleteAt(DateTimeOffset asOfUtc) =>
         Completeness == HistoricalBarSessionCompleteness.Available
-        && EvidenceKnownAtUtc <= asOfUtc.ToUniversalTime();
+        && LatestIntervalCompletedAtUtc <= asOfUtc.ToUniversalTime();
 
     public static HistoricalBarSession Create(
         string symbol,
@@ -246,12 +320,13 @@ public sealed class HistoricalBarSession
         ArgumentNullException.ThrowIfNull(session);
         ArgumentNullException.ThrowIfNull(provenance);
         ArgumentNullException.ThrowIfNull(bars);
+        CanonicalHistoricalBar.ValidateRequiredString(session.SessionId, nameof(session));
         CanonicalHistoricalBar.ValidateProvenance(provenance);
-        symbol = symbol.Trim().ToUpperInvariant();
+        CanonicalHistoricalBar.ValidateRequiredString(symbol, nameof(symbol));
+        symbol = symbol.ToUpperInvariant();
         asOfUtc = asOfUtc.ToUniversalTime();
 
         var expectedIntervalCount = CalculateExpectedIntervalCount(session);
-        var sourceArray = bars.ToArray();
         var seenByStart = new Dictionary<DateTimeOffset, CanonicalHistoricalBar>();
         var usableByStart = new Dictionary<DateTimeOffset, CanonicalHistoricalBar>();
         var futureIntervals = 0;
@@ -260,56 +335,71 @@ public sealed class HistoricalBarSession
         var invalidReason = expectedIntervalCount <= 0
             ? "The authoritative calendar session must be a valid, minute-aligned regular session."
             : null;
+        var maximumInputObservations =
+            (long)expectedIntervalCount
+            * HistoricalBarDefinitions.MaximumInputObservationsPerExpectedInterval;
+        long inputObservationCount = 0;
 
-        foreach (var bar in sourceArray)
+        if (expectedIntervalCount > 0)
         {
-            ArgumentNullException.ThrowIfNull(bar);
-            if (!bar.IsAvailableAt(asOfUtc))
+            foreach (var bar in bars)
             {
-                futureIntervals++;
-                continue;
-            }
-
-            if (seenByStart.TryGetValue(bar.BarStartUtc, out var existing))
-            {
-                if (existing.BarId.Equals(bar.BarId, StringComparison.Ordinal))
+                inputObservationCount++;
+                if (inputObservationCount > maximumInputObservations)
                 {
-                    duplicates++;
-                }
-                else
-                {
-                    conflicts++;
-                    invalidReason ??= "Conflicting material bars exist for the same regular-session interval.";
+                    invalidReason ??=
+                        $"Historical bar input exceeds the bounded maximum of {maximumInputObservations} observations for {expectedIntervalCount} expected intervals.";
+                    break;
                 }
 
-                continue;
-            }
+                ArgumentNullException.ThrowIfNull(bar);
+                if (!bar.IsIntervalCompleteAt(asOfUtc))
+                {
+                    futureIntervals++;
+                    continue;
+                }
 
-            seenByStart.Add(bar.BarStartUtc, bar);
-            if (!bar.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase)
-                || !bar.SessionId.Equals(session.SessionId, StringComparison.Ordinal)
-                || bar.TradingDate != session.TradingDate
-                || !bar.Provider.Equals(provenance.Provider, StringComparison.Ordinal)
-                || !bar.Feed.Equals(provenance.Feed, StringComparison.Ordinal)
-                || !bar.SourceKind.Equals(provenance.SourceKind, StringComparison.Ordinal)
-                || !bar.AdjustmentPolicy.Equals(
-                    provenance.AdjustmentPolicy,
-                    StringComparison.Ordinal)
-                || !bar.NormalizationVersion.Equals(
-                    provenance.NormalizationVersion,
-                    StringComparison.Ordinal))
-            {
-                invalidReason ??= "Canonical bars contain symbol, session, date, or provenance evidence incompatible with the requested session.";
-                continue;
-            }
+                if (seenByStart.TryGetValue(bar.BarStartUtc, out var existing))
+                {
+                    if (existing.BarId.Equals(bar.BarId, StringComparison.Ordinal))
+                    {
+                        duplicates++;
+                    }
+                    else
+                    {
+                        conflicts++;
+                        invalidReason ??= "Conflicting material bars exist for the same regular-session interval.";
+                    }
 
-            if (bar.BarStartUtc < session.OpenAtUtc || bar.BarEndUtc > session.CloseAtUtc)
-            {
-                invalidReason ??= "A canonical bar is outside the authoritative regular-session bounds.";
-                continue;
-            }
+                    continue;
+                }
 
-            usableByStart.Add(bar.BarStartUtc, bar);
+                seenByStart.Add(bar.BarStartUtc, bar);
+                if (!bar.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase)
+                    || !bar.SessionId.Equals(session.SessionId, StringComparison.Ordinal)
+                    || bar.TradingDate != session.TradingDate
+                    || !bar.Provider.Equals(provenance.Provider, StringComparison.Ordinal)
+                    || !bar.Feed.Equals(provenance.Feed, StringComparison.Ordinal)
+                    || !bar.SourceKind.Equals(provenance.SourceKind, StringComparison.Ordinal)
+                    || !bar.AdjustmentPolicy.Equals(
+                        provenance.AdjustmentPolicy,
+                        StringComparison.Ordinal)
+                    || !bar.NormalizationVersion.Equals(
+                        provenance.NormalizationVersion,
+                        StringComparison.Ordinal))
+                {
+                    invalidReason ??= "Canonical bars contain symbol, session, date, or provenance evidence incompatible with the requested session.";
+                    continue;
+                }
+
+                if (bar.BarStartUtc < session.OpenAtUtc || bar.BarEndUtc > session.CloseAtUtc)
+                {
+                    invalidReason ??= "A canonical bar is outside the authoritative regular-session bounds.";
+                    continue;
+                }
+
+                usableByStart.Add(bar.BarStartUtc, bar);
+            }
         }
 
         var orderedBars = usableByStart.Values
@@ -363,7 +453,7 @@ public sealed class HistoricalBarSession
             reason,
             orderedBars.Length == 0
                 ? null
-                : orderedBars.Max(item => item.EvidenceKnownAtUtc),
+                : orderedBars.Max(item => item.IntervalCompletedAtUtc),
             HistoricalBarDefinitions.NormalizationVersion);
     }
 

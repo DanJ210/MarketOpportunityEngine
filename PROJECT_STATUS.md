@@ -2,8 +2,8 @@
 
 **Current checkpoint:** All-symbol live throughput hardening: COMPLETE. MarketSituation correction is COMPLETE; A.2.6 v1 Batches 1-4 are COMPLETE and Batch 5 is BLOCKED after a corrected meaningful rerun produced only terminal timeouts. A.2.6 v2 Multi-Session Structural Resolution Batch 1 is COMPLETE; Batch 2 requires separate owner authorization. A.2.7 Structural Decision Context Batch 1 is COMPLETE; Batch 2 Blazor composition remains the next approved usability slice outside A.2.6 v2.
 **A.2.6 Structural Significance + Multi-Session Trend Context:** IN PROGRESS / BATCH 5 BLOCKED
-**A.2.6 v2 Multi-Session Structural Resolution:** IN PROGRESS / BATCH 1 COMPLETE / BATCH 2 OWNER AUTHORIZATION REQUIRED
-**Updated:** 2026-12-15
+**A.2.6 v2 Multi-Session Structural Resolution:** IN PROGRESS / BATCH 1 CORRECTED COMPLETE / BATCH 2 OWNER AUTHORIZATION REQUIRED
+**Updated:** 2026-12-16
 
 ## Current product usefulness
 
@@ -53,7 +53,7 @@ The next product-usability checkpoint must remain decision support: no broker, o
 **A.2.6 v2 internal batch status:**
 
 - **Batch 0 - Architecture + owner authorization:** COMPLETE
-- **Batch 1 - Canonical Historical Bar Contracts + Completeness:** COMPLETE
+- **Batch 1 - Canonical Historical Bar Contracts + Completeness:** COMPLETE; verified-identity/event-time correction incorporated pre-activation
 - **Batch 2 - Provider-independent bar retrieval contract/provider adaptation:** NEXT / REQUIRES OWNER AUTHORIZATION / NOT STARTED
 - **Batches 3-7:** NOT STARTED
 
@@ -104,7 +104,7 @@ A.2.5 Batch 3 production-wires live Alpaca prior-session warm-up through the exi
 
 A.2.6 Batch 1 adds the offline, provider-independent `multi-session-structure-v1` vocabulary and deterministic evaluator. Complete-session extrema are categorical observations; confirmed pivots qualify only when a complete-link structural area recurs across at least two distinct complete sessions. Support and resistance zones preserve exact bounds and bounded provenance, use no transitive chaining, and report omissions. Three contiguous complete sessions alone determine `Bullish`, `Bearish`, `Range`, `Conflicting`, `Transitioning`, or `Insufficient` historical structure; incomplete or incompatible provenance cannot be skipped. Separate 0.10% zone-merge and equality defaults are PROVISIONAL / UNCALIBRATED. No role reversal, significance score, production pipeline/ScannerState integration, historical reconstruction, persistence, API, or Blazor behavior was added. See [ADR-012](./docs/adr/ADR-012-structural-significance-and-multi-session-trend.md).
 
-A.2.6 v2 Batch 1 adds only the offline, provider-independent `historical-bar-normalization-v1` Domain contract. It fixes raw one-minute `[start, end)` semantics, exact decimal OHLC validation, a completion-based `EvidenceKnownAtUtc`, deterministic material SHA-256 identity, explicit source provenance, authoritative calendar-derived expected intervals, four completeness states, unresolved missing-minute accounting, and deterministic duplicate/conflict/scope handling. The future `historical-bar-swing-v1` and `multi-session-structure-v2` definitions are reserved but not implemented. No provider adapter, production wiring, SQL/API/Blazor change, scanner version change, or v1 analytical behavior changed. See [ADR-015](./docs/adr/ADR-015-historical-bar-multi-session-resolution-v2.md).
+A.2.6 v2 Batch 1 adds only the corrected offline, provider-independent `historical-bar-normalization-v1` Domain contract. It fixes raw one-minute `[start, end)` semantics, exact decimal OHLC validation, `BarEndUtc`/`IntervalCompletedAtUtc` event-time eligibility, unambiguous strict-UTF-8 length-prefixed material SHA-256 identity with explicit optional null markers, deterministic provenance policy, bounded incremental input accounting, authoritative calendar-derived expected intervals, four completeness states, unresolved missing-minute accounting, and deterministic duplicate/conflict/scope handling. Provider publication, application retrieval availability, and finality are not inferred. The pre-activation correction retains the v1 definition; the future `historical-bar-swing-v1` and `multi-session-structure-v2` definitions remain reserved but not implemented. No provider adapter, production wiring, SQL/API/Blazor change, scanner version change, or v1 analytical behavior changed. See [ADR-015](./docs/adr/ADR-015-historical-bar-multi-session-resolution-v2.md).
 
 A.2.6 Batch 2's offline reconstruction path uses the existing calendar/history contracts, resolves exactly D-1/D-2/D-3, and processes one raw session at a time. Exact bounded-count pivot reduction is not possible under v1 because every qualifying observation can affect complete-link membership, exact bounds, representative selection, omission totals, `ZoneId`, and `AssessmentId`. Batch 2 therefore retains all pivot scalars in a compact value-type array with session-shared identity/provenance and interned feature/algorithm versions, bounded by the existing `MaximumPivotsPerSession` safety cap. Full-pivot oracle and compact-path assessments are materially identical, including unavailable identities and deterministic replay. Cancellation is checked through compact generation and global evaluation, and peak raw historical sessions retained remains **1**. The exact-three rule remains, with no degraded two-session zones/trend, no gap bridging, and no older-session substitution. Raw history is not retained. No production integration was included in Batch 2; the separately validated Batch 3 integration is described next. See [ADR-012](./docs/adr/ADR-012-structural-significance-and-multi-session-trend.md).
 

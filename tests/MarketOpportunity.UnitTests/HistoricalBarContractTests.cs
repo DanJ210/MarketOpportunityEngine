@@ -18,11 +18,11 @@ public sealed class HistoricalBarContractTests
         Assert.Equal("AAPL", bar.Symbol);
         Assert.Equal(SessionOpen, bar.BarStartUtc);
         Assert.Equal(SessionOpen.AddMinutes(1), bar.BarEndUtc);
-        Assert.Equal(bar.BarEndUtc, bar.EvidenceKnownAtUtc);
+        Assert.Equal(bar.BarEndUtc, bar.IntervalCompletedAtUtc);
         Assert.Equal("historical-bar-normalization-v1", bar.NormalizationVersion);
         Assert.Equal("raw", bar.AdjustmentPolicy);
-        Assert.False(bar.IsAvailableAt(bar.BarEndUtc.AddTicks(-1)));
-        Assert.True(bar.IsAvailableAt(bar.BarEndUtc));
+        Assert.False(bar.IsIntervalCompleteAt(bar.BarEndUtc.AddTicks(-1)));
+        Assert.True(bar.IsIntervalCompleteAt(bar.BarEndUtc));
     }
 
     [Theory]
@@ -87,6 +87,139 @@ public sealed class HistoricalBarContractTests
 
         Assert.Equal(first.BarId, replay.BarId);
         Assert.Equal(HistoricalBarIdentity.Create(first), first.BarId);
+    }
+
+    [Fact]
+    public void Length_prefixed_identity_eliminates_the_known_delimiter_collision()
+    {
+        var firstProvenance = Provenance with { Provider = "A\u001fB", Feed = "C" };
+        var secondProvenance = Provenance with { Provider = "A", Feed = "B\u001fC" };
+        var first = Bar(SessionOpen, provenance: firstProvenance);
+        var second = Bar(SessionOpen, provenance: secondProvenance);
+
+        var firstEncoding = HistoricalBarIdentity.CreateCanonicalEncoding(first);
+        var secondEncoding = HistoricalBarIdentity.CreateCanonicalEncoding(second);
+        Assert.False(firstEncoding.AsSpan().SequenceEqual(secondEncoding));
+        Assert.NotEqual(first.BarId, second.BarId);
+
+        var result = HistoricalBarSession.Create(
+            "AAPL",
+            Session(1),
+            firstProvenance,
+            [first, second],
+            SessionOpen.AddMinutes(1));
+
+        Assert.Equal(HistoricalBarSessionCompleteness.Invalid, result.Completeness);
+        Assert.Equal(1, result.ConflictingIntervalCount);
+        Assert.Equal(0, result.DuplicateIntervalCount);
+        Assert.Empty(result.Bars);
+    }
+
+    [Fact]
+    public void Repeated_separators_and_unicode_preserve_unambiguous_string_boundaries()
+    {
+        var baseline = Bar(
+            SessionOpen,
+            provenance: Provenance with
+            {
+                Provider = "café",
+                Feed = "\u001f\u001f",
+                SourceKind = "archive"
+            });
+        var decomposedUnicode = Bar(
+            SessionOpen,
+            provenance: Provenance with
+            {
+                Provider = "cafe\u0301",
+                Feed = "\u001f\u001f",
+                SourceKind = "archive"
+            });
+        var repeatedSeparatorShift = Bar(
+            SessionOpen,
+            provenance: Provenance with
+            {
+                Provider = "café\u001f",
+                Feed = "\u001f",
+                SourceKind = "archive"
+            });
+
+        Assert.NotEqual(baseline.BarId, decomposedUnicode.BarId);
+        Assert.NotEqual(baseline.BarId, repeatedSeparatorShift.BarId);
+        Assert.False(
+            HistoricalBarIdentity.CreateCanonicalEncoding(baseline)
+                .AsSpan()
+                .SequenceEqual(
+                    HistoricalBarIdentity.CreateCanonicalEncoding(repeatedSeparatorShift)));
+    }
+
+    [Fact]
+    public void Provenance_identity_is_ordinal_and_preserves_case_and_internal_whitespace()
+    {
+        var baseline = Bar(
+            SessionOpen,
+            provenance: Provenance with
+            {
+                Provider = "Provider Name",
+                Feed = "Sip Feed"
+            });
+        var changedCase = Bar(
+            SessionOpen,
+            provenance: Provenance with
+            {
+                Provider = "provider Name",
+                Feed = "Sip Feed"
+            });
+        var changedInternalSpace = Bar(
+            SessionOpen,
+            provenance: Provenance with
+            {
+                Provider = "Provider  Name",
+                Feed = "Sip Feed"
+            });
+
+        Assert.NotEqual(baseline.BarId, changedCase.BarId);
+        Assert.NotEqual(baseline.BarId, changedInternalSpace.BarId);
+    }
+
+    [Theory]
+    [InlineData(" provider")]
+    [InlineData("provider ")]
+    [InlineData("\tprovider")]
+    [InlineData("")]
+    [InlineData("  ")]
+    public void Provenance_rejects_empty_or_edge_whitespace(string provider)
+    {
+        Assert.Throws<ArgumentException>(() =>
+            Bar(SessionOpen, provenance: Provenance with { Provider = provider }));
+    }
+
+    [Fact]
+    public void Optional_null_presence_is_distinct_from_zero_presence()
+    {
+        var absentVolume = Bar(SessionOpen, volume: null);
+        var zeroVolume = Bar(SessionOpen, volume: 0);
+        var absentTradeCount = Bar(SessionOpen, tradeCount: null);
+        var zeroTradeCount = Bar(SessionOpen, tradeCount: 0);
+        var absentVwap = Bar(SessionOpen, vwap: null);
+        var presentVwap = Bar(SessionOpen, vwap: 100.5m);
+
+        Assert.NotEqual(absentVolume.BarId, zeroVolume.BarId);
+        Assert.NotEqual(absentTradeCount.BarId, zeroTradeCount.BarId);
+        Assert.NotEqual(absentVwap.BarId, presentVwap.BarId);
+    }
+
+    [Fact]
+    public void Symbol_normalization_remains_narrow_while_other_scope_identifiers_are_exact()
+    {
+        var first = Bar(SessionOpen, symbol: "aapl", sessionId: "Exact Session");
+        var replay = Bar(SessionOpen, symbol: "AAPL", sessionId: "Exact Session");
+        var differentSessionCase = Bar(
+            SessionOpen,
+            symbol: "AAPL",
+            sessionId: "exact session");
+
+        Assert.Equal(first.BarId, replay.BarId);
+        Assert.NotEqual(first.BarId, differentSessionCase.BarId);
     }
 
     [Theory]
@@ -194,6 +327,27 @@ public sealed class HistoricalBarContractTests
     }
 
     [Fact]
+    public void Future_conflicting_slot_is_excluded_before_duplicate_and_conflict_accounting()
+    {
+        var session = Session(2);
+        var firstFuture = Bar(SessionOpen.AddMinutes(1), close: 101m);
+        var secondFuture = Bar(SessionOpen.AddMinutes(1), close: 101.5m);
+
+        var result = HistoricalBarSession.Create(
+            "AAPL",
+            session,
+            Provenance,
+            [Bar(SessionOpen), secondFuture, firstFuture],
+            SessionOpen.AddMinutes(1));
+
+        Assert.Equal(HistoricalBarSessionCompleteness.Partial, result.Completeness);
+        Assert.Single(result.Bars);
+        Assert.Equal(2, result.FutureIntervalCount);
+        Assert.Equal(0, result.ConflictingIntervalCount);
+        Assert.Equal(0, result.DuplicateIntervalCount);
+    }
+
+    [Fact]
     public void Out_of_order_bars_are_ordered_by_interval_then_identity()
     {
         var session = Session(3);
@@ -210,10 +364,21 @@ public sealed class HistoricalBarContractTests
             Provenance,
             bars,
             session.CloseAtUtc);
+        var replay = HistoricalBarSession.Create(
+            "AAPL",
+            session,
+            Provenance,
+            bars.Reverse(),
+            session.CloseAtUtc);
 
         Assert.Equal(
             [SessionOpen, SessionOpen.AddMinutes(1), SessionOpen.AddMinutes(2)],
             result.Bars.Select(item => item.BarStartUtc));
+        Assert.Equal(
+            result.Bars.Select(item => item.BarId),
+            replay.Bars.Select(item => item.BarId));
+        Assert.Equal(result.Completeness, replay.Completeness);
+        Assert.Equal(result.UnresolvedIntervalCount, replay.UnresolvedIntervalCount);
     }
 
     [Fact]
@@ -230,6 +395,41 @@ public sealed class HistoricalBarContractTests
 
         Assert.Equal(HistoricalBarSessionCompleteness.Invalid, result.Completeness);
         Assert.Empty(result.Bars);
+    }
+
+    [Fact]
+    public void Bar_ending_at_session_close_is_eligible_but_bar_starting_at_close_is_rejected()
+    {
+        var session = Session(1);
+        var endingAtClose = Bar(session.CloseAtUtc.AddMinutes(-1));
+        var startingAtClose = Bar(session.CloseAtUtc);
+
+        var eligible = HistoricalBarSession.Create(
+            "AAPL",
+            session,
+            Provenance,
+            [endingAtClose],
+            session.CloseAtUtc);
+        var outside = HistoricalBarSession.Create(
+            "AAPL",
+            session,
+            Provenance,
+            [startingAtClose],
+            session.CloseAtUtc.AddMinutes(1));
+
+        Assert.Equal(HistoricalBarSessionCompleteness.Available, eligible.Completeness);
+        Assert.Equal([endingAtClose.BarId], eligible.Bars.Select(item => item.BarId));
+        Assert.Equal(HistoricalBarSessionCompleteness.Invalid, outside.Completeness);
+        Assert.Empty(outside.Bars);
+    }
+
+    [Fact]
+    public void Overlapping_non_aligned_bar_interval_is_rejected()
+    {
+        Assert.Throws<ArgumentException>(() =>
+            Bar(
+                SessionOpen.AddSeconds(30),
+                barEndUtc: SessionOpen.AddMinutes(1).AddSeconds(30)));
     }
 
     [Fact]
@@ -265,7 +465,7 @@ public sealed class HistoricalBarContractTests
 
         Assert.Equal(HistoricalBarSessionCompleteness.Unavailable, result.Completeness);
         Assert.Equal(1, result.UnresolvedIntervalCount);
-        Assert.Null(result.EvidenceKnownAtUtc);
+        Assert.Null(result.LatestIntervalCompletedAtUtc);
     }
 
     [Fact]
@@ -287,8 +487,8 @@ public sealed class HistoricalBarContractTests
         Assert.Equal(HistoricalBarSessionCompleteness.Available, result.Completeness);
         Assert.Equal(390, result.ExpectedIntervalCount);
         Assert.Equal(0, result.UnresolvedIntervalCount);
-        Assert.Equal(close, result.EvidenceKnownAtUtc);
-        Assert.True(result.IsAvailableAt(close));
+        Assert.Equal(close, result.LatestIntervalCompletedAtUtc);
+        Assert.True(result.IsEventTimeCompleteAt(close));
     }
 
     [Fact]
@@ -310,6 +510,40 @@ public sealed class HistoricalBarContractTests
         Assert.Equal(HistoricalBarSessionCompleteness.Available, result.Completeness);
         Assert.Equal(210, result.ExpectedIntervalCount);
         Assert.Equal(close, result.CloseAtUtc);
+    }
+
+    [Fact]
+    public void Invalid_non_aligned_and_non_utc_session_bounds_are_rejected()
+    {
+        var nonAligned = SessionDefinition(SessionOpen.AddMinutes(1).AddSeconds(1));
+        var nonUtc = new MarketSessionDefinition(
+            "non-utc",
+            TradingDate,
+            SessionOpen.ToOffset(TimeSpan.FromHours(-4)),
+            SessionOpen.AddMinutes(1).ToOffset(TimeSpan.FromHours(-4)),
+            Provenance.Provider,
+            Provenance.SourceKind,
+            "authoritative-test-calendar",
+            MarketSessionType.Regular,
+            MarketSessionValidity.Valid);
+
+        var alignedResult = HistoricalBarSession.Create(
+            "AAPL",
+            nonAligned,
+            Provenance,
+            [],
+            SessionOpen.AddMinutes(2));
+        var utcResult = HistoricalBarSession.Create(
+            "AAPL",
+            nonUtc,
+            Provenance,
+            [],
+            SessionOpen.AddMinutes(2));
+
+        Assert.Equal(HistoricalBarSessionCompleteness.Invalid, alignedResult.Completeness);
+        Assert.Equal(HistoricalBarSessionCompleteness.Invalid, utcResult.Completeness);
+        Assert.Equal(0, alignedResult.ExpectedIntervalCount);
+        Assert.Equal(0, utcResult.ExpectedIntervalCount);
     }
 
     [Theory]
@@ -405,7 +639,7 @@ public sealed class HistoricalBarContractTests
         Assert.Equal([early.BarId], result.Bars.Select(item => item.BarId));
         Assert.Equal(2, result.FutureIntervalCount);
         Assert.Equal(2, result.UnresolvedIntervalCount);
-        Assert.Equal(early.BarEndUtc, result.EvidenceKnownAtUtc);
+        Assert.Equal(early.BarEndUtc, result.LatestIntervalCompletedAtUtc);
     }
 
     [Fact]
@@ -424,7 +658,7 @@ public sealed class HistoricalBarContractTests
         Assert.Equal(HistoricalBarSessionCompleteness.Unavailable, result.Completeness);
         Assert.Empty(result.Bars);
         Assert.Equal(1, result.FutureIntervalCount);
-        Assert.False(result.IsAvailableAt(bar.BarEndUtc.AddTicks(-1)));
+        Assert.False(result.IsEventTimeCompleteAt(bar.BarEndUtc.AddTicks(-1)));
     }
 
     [Fact]
@@ -447,8 +681,59 @@ public sealed class HistoricalBarContractTests
             session.CloseAtUtc.AddHours(8));
 
         Assert.Equal(first.BarId, replay.BarId);
-        Assert.Equal(firstResult.EvidenceKnownAtUtc, replayResult.EvidenceKnownAtUtc);
+        Assert.Equal(
+            firstResult.LatestIntervalCompletedAtUtc,
+            replayResult.LatestIntervalCompletedAtUtc);
         Assert.Equal(firstResult.Completeness, replayResult.Completeness);
+    }
+
+    [Fact]
+    public void Interval_completion_does_not_assert_provider_publication_or_finality()
+    {
+        var bar = Bar(SessionOpen);
+        var result = HistoricalBarSession.Create(
+            "AAPL",
+            Session(1),
+            Provenance,
+            [bar],
+            SessionOpen.AddMinutes(1));
+        var propertyNames = typeof(CanonicalHistoricalBar)
+            .GetProperties()
+            .Select(property => property.Name)
+            .ToArray();
+
+        Assert.Equal(bar.BarEndUtc, bar.IntervalCompletedAtUtc);
+        Assert.Equal(
+            result.LatestIntervalCompletedAtUtc,
+            bar.IntervalCompletedAtUtc);
+        Assert.DoesNotContain("EvidenceKnownAtUtc", propertyNames);
+        Assert.DoesNotContain("ObservedAvailableAtUtc", propertyNames);
+        Assert.DoesNotContain("ProviderFinality", propertyNames);
+    }
+
+    [Fact]
+    public void Oversized_input_fails_explicitly_without_silent_truncation()
+    {
+        var session = Session(1);
+        var bar = Bar(SessionOpen);
+        var maximum =
+            HistoricalBarDefinitions.MaximumInputObservationsPerExpectedInterval;
+        var observations = Enumerable.Repeat(bar, maximum + 1);
+
+        var result = HistoricalBarSession.Create(
+            "AAPL",
+            session,
+            Provenance,
+            observations,
+            session.CloseAtUtc);
+
+        Assert.Equal(HistoricalBarSessionCompleteness.Invalid, result.Completeness);
+        Assert.Empty(result.Bars);
+        Assert.Equal(maximum - 1, result.DuplicateIntervalCount);
+        Assert.Contains(
+            $"bounded maximum of {maximum}",
+            result.CompletenessReason,
+            StringComparison.Ordinal);
     }
 
     [Fact]
